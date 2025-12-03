@@ -7,15 +7,18 @@ import librosa
 
 SR = 16000
 SILENCE_THRESHOLD = 0.02
-SILENCE_DURATION = 0.4
+SILENCE_DURATION = 0.3
 sd.default.samplerate = SR
+pyautogui.PAUSE = 0
+DEBUG  = True
 
 def record_speech(silence_threshold=SILENCE_THRESHOLD, silence_duration=SILENCE_DURATION, samplerate=SR):
     """
     Record speech and return numpy array when done.
     Super simple version.
     """
-    print("Listening...")
+    if DEBUG:
+        print("Listening...")
     
     recording = []
     silence_blocks = 0
@@ -31,7 +34,8 @@ def record_speech(silence_threshold=SILENCE_THRESHOLD, silence_duration=SILENCE_
         
         if rms > silence_threshold:
             if not started:
-                print("Recording...")
+                if DEBUG:
+                    print("Recording...")
                 started = True
             silence_blocks = 0
             recording.append(indata.copy())
@@ -48,18 +52,18 @@ def record_speech(silence_threshold=SILENCE_THRESHOLD, silence_duration=SILENCE_
     
     if recording:
         audio = np.concatenate(recording)
-        print(f"Done! {len(audio)/samplerate:.1f}s recorded")
+        #print(f"Done! {len(audio)/samplerate:.1f}s recorded")
         return audio
     return np.array([])
 
-def cast_spell(spell, spellbook, delay= 0.05):
+def cast_spell(spell, spellbook, delay= 0):
     """
     Execute keyboard sequence.
     """
     key_sequence = spellbook[spell]
     for key in key_sequence:
         pyautogui.press(key)
-        time.sleep(delay)
+        #time.sleep(delay)
 
 def retrieve_spellbook():
     """
@@ -122,13 +126,13 @@ def extract_features(audio, sr=SR, feature_duration=4):
     chroma = np.mean(librosa.feature.chroma_stft(y=audio, sr=sr), axis=1)
     spectral_contrast = np.mean(librosa.feature.spectral_contrast(y=audio, sr=sr), axis=1)
     
-    return np.concatenate([mfcc_mean, mfcc_std, chroma, spectral_contrast])
+    return np.concatenate([mfcc_mean, mfcc_std, chroma, spectral_contrast]), audio
 
 def recognize_spell(audio, model):
     """
     recognize spell given a model
     """
-    features = extract_features(audio)
+    features, audio = extract_features(audio)
     spell = model.predict([features])[0]
     confidence = model.predict_proba([features])[0].max()
     return spell, confidence
@@ -138,6 +142,7 @@ def collect_training_data(spell_names, samples_per_spell=50):
     
     X = []
     y = []
+    spellaudio = []
     
     for spell in spell_names:
         print(f"\n=== Recording '{spell}' ===")
@@ -156,10 +161,11 @@ def collect_training_data(spell_names, samples_per_spell=50):
                 if accept_or_reject == 'y':
                     print('accepted')
                     accepted = True
-                    features = extract_features(audio)
+                    features, audio = extract_features(audio)
                     X.append(features)
                     y.append(spell)
+                    spellaudio.append(audio)
                 else:
                     print("try again")
     
-    return np.array(X), np.array(y)
+    return np.array(X), np.array(y), np.array(spellaudio)
