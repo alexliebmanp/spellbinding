@@ -10,8 +10,8 @@ print("Spell casting ready!")
 print("Game should be in focus...")
 
 SILENCE_THRESHOLD = 0.02
-SILENCE_DURATION = 0.4
-CONFIDENCE_THRESHOLD = 0.6
+SILENCE_DURATION = 0.25
+CONFIDENCE_THRESHOLD = 0.95
 DEBUG = True # print things
 
 # load model from command line input
@@ -31,8 +31,8 @@ while True:
         if confidence > CONFIDENCE_THRESHOLD:  # Only if confident
             cast_spell(spell, spellbook)
             if DEBUG:
-                #print(f"Recognized: {spell} ({confidence:.2f})")
-                print(f"✨ Casting {spell}!")
+                print(f"Recognized: {spell} ({confidence:.2f})")
+                #print(f"✨ Casting {spell}!")
                 
         else:
             if DEBUG:

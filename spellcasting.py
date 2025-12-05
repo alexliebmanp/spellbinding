@@ -7,7 +7,7 @@ import librosa
 
 SR = 16000
 SILENCE_THRESHOLD = 0.02
-SILENCE_DURATION = 0.3
+SILENCE_DURATION = 0.25
 sd.default.samplerate = SR
 pyautogui.PAUSE = 0
 DEBUG  = True
@@ -169,3 +169,39 @@ def collect_training_data(spell_names, samples_per_spell=50):
                     print("try again")
     
     return np.array(X), np.array(y), np.array(spellaudio)
+
+def augment_audio(audio, sr=SR):
+    """
+    Apply random augmentations to audio.
+    Returns a list of augmented versions.
+    """
+    augmented_samples = []
+    
+    # Original
+    augmented_samples.append(audio)
+    
+    # Time stretch variations
+    augmented_samples.append(librosa.effects.time_stretch(audio, rate=0.9))
+    augmented_samples.append(librosa.effects.time_stretch(audio, rate=1.1))
+    
+    # Pitch shift variations
+    augmented_samples.append(librosa.effects.pitch_shift(audio, sr=sr, n_steps=1))
+    augmented_samples.append(librosa.effects.pitch_shift(audio, sr=sr, n_steps=-1))
+    augmented_samples.append(librosa.effects.pitch_shift(audio, sr=sr, n_steps=2))
+    augmented_samples.append(librosa.effects.pitch_shift(audio, sr=sr, n_steps=-2))
+    
+    # Add noise variations
+    for noise_level in [0.003, 0.005, 0.008]:
+        noise = np.random.randn(len(audio))
+        augmented_samples.append(audio + noise_level * noise)
+    
+    # Volume variations
+    augmented_samples.append(audio * 0.8)  # Quieter
+    augmented_samples.append(audio * 1.2)  # Louder
+    
+    # Combinations
+    temp = librosa.effects.time_stretch(audio, rate=0.95)
+    temp = librosa.effects.pitch_shift(temp, sr=sr, n_steps=1)
+    augmented_samples.append(temp + 0.004 * np.random.randn(len(temp)))
+    
+    return augmented_samples

@@ -8,7 +8,7 @@ dataset_name = sys.argv[1]
 # Collect data
 spellbook = retrieve_spellbook()
 spells = list(spellbook.keys())
-X, y, spellaudio = collect_training_data(spells, samples_per_spell=10)
+X, y, spellaudio = collect_training_data(spells, samples_per_spell=50)
 data = [X, y]
 spellaudio_data = [spellaudio, y]
 
