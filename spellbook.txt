@@ -1,2 +1,31 @@
-'accio': 'f1', '1'
-'leviosa': 'f1', '2'
+# Hogwarts Legacy Spellbook
+# Format: 'spellname': 'key1', 'key2'
+
+# Control
+'levioso': '', ''
+'glacius': '', ''
+'transformation': '', ''
+'arresto momentum': '', ''
+
+# Damage
+'incendio': '', ''
+'bombarda': '', ''
+'expelliarmus': '', ''
+'confringo': '', ''
+'diffindo': '', ''
+
+# Force
+'accio': '', ''
+'depulso': '', ''
+'descendo': '', ''
+'flipendo': '', ''
+
+# Utility
+'lumos': '', ''
+'reparo': '', ''
+'wingardium leviosa': '', ''
+
+# Transfiguration
+'evanesco': '', ''
+'alter': '', ''
+'conjure': '', ''
