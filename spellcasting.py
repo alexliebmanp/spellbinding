@@ -4,12 +4,15 @@ import numpy as np
 import time
 import pyautogui
 import librosa
+import pickle
 
 SR = 16000
 SILENCE_THRESHOLD = 0.02
 SILENCE_DURATION = 0.25
+MIN_AUDIO_LENGTH = 0.5
 sd.default.samplerate = SR
 pyautogui.PAUSE = 0
+pyautogui.FAILSAFE = False
 DEBUG  = True
 
 def record_speech(silence_threshold=SILENCE_THRESHOLD, silence_duration=SILENCE_DURATION, samplerate=SR):
@@ -62,8 +65,11 @@ def cast_spell(spell, spellbook, delay= 0):
     """
     key_sequence = spellbook[spell]
     for key in key_sequence:
-        pyautogui.press(key)
-        #time.sleep(delay)
+        if key!='':
+            pyautogui.press(key)
+            #time.sleep(delay)
+        else:
+            print(f'{spell} not registered in spellbook')
 
 def retrieve_spellbook():
     """
@@ -137,12 +143,13 @@ def recognize_spell(audio, model):
     confidence = model.predict_proba([features])[0].max()
     return spell, confidence
 
-def collect_training_data(spell_names, samples_per_spell=50):
+def collect_training_data(spell_names, dataset_name, samples_per_spell=50, check_audio=False):
     """Collect training data for each spell."""
     
     X = []
     y = []
     spellaudio = []
+    
     
     for spell in spell_names:
         print(f"\n=== Recording '{spell}' ===")
@@ -157,51 +164,137 @@ def collect_training_data(spell_names, samples_per_spell=50):
                 audio = record_speech(silence_threshold=SILENCE_THRESHOLD, silence_duration=SILENCE_DURATION)
                 sd.play(audio, SR)
 
-                accept_or_reject = input('Accept?') # y or n
-                if accept_or_reject == 'y':
-                    print('accepted')
-                    accepted = True
-                    features, audio = extract_features(audio)
-                    X.append(features)
-                    y.append(spell)
-                    spellaudio.append(audio)
+                if check_audio:
+                    accept_or_reject = input('Accept?') # y or n
+                    if accept_or_reject == 'y':
+                        print('accepted')
+                        accepted = True
+                        features, audio = extract_features(audio)
+                        X.append(features)
+                        y.append(spell)
+                        spellaudio.append(audio)
+                    else:
+                        print("try again")
+
                 else:
-                    print("try again")
+                    if len(audio)/SR > MIN_AUDIO_LENGTH:
+                        features, audio = extract_features(audio)
+                        X.append(features)
+                        y.append(spell)
+                        spellaudio.append(audio)
+                        accepted = True
+
+                # Save data
+                with open(f'data/{dataset_name}.pkl', 'wb') as f:
+                    pickle.dump([X, y], f)
+                with open(f'data/{dataset_name}_audio.pkl', 'wb') as f:
+                    pickle.dump([spellaudio, y], f)
     
     return np.array(X), np.array(y), np.array(spellaudio)
 
-def augment_audio(audio, sr=SR):
+def label_audio_files(audio_files, model, dataset_name):
     """
-    Apply random augmentations to audio.
-    Returns a list of augmented versions.
+    Interactive labeling of audio files.
+    
+    Args:
+        audio_files: List of audio numpy arrays
+        model: Trained classifier
+        dataset_name: name to use for saving labeled audio
+    
+    Returns:
+        labeled_audio, labels
     """
-    augmented_samples = []
+
+    spell_list = list(retrieve_spellbook().keys())
+
+    # Start with existing data if provided
+    labeled_audio = []
+    features_list = []
+    labels = []
     
-    # Original
-    augmented_samples.append(audio)
+    print(f"\n{'='*60}")
+    print("INTERACTIVE AUDIO LABELING")
+    print(f"{'='*60}")
+    print(f"\nAvailable spells: {', '.join(spell_list)}")
+    print("\nCommands:")
+    print("  'y' or Enter = Accept prediction")
+    print("  'n' = Reject and provide correct label")
+    print("  'p' = Play audio again")
+    print("  's' = Skip this sample")
+    print("  'q' = Quit and save")
+    print(f"{'='*60}\n")
     
-    # Time stretch variations
-    augmented_samples.append(librosa.effects.time_stretch(audio, rate=0.9))
-    augmented_samples.append(librosa.effects.time_stretch(audio, rate=1.1))
+    for i, audio in enumerate(audio_files):
+        print(f"\n--- Sample {i+1}/{len(audio_files)} ---")
+        
+        # Play audio
+        #print("Playing audio...")
+        sd.play(audio, 16000)
+        sd.wait()
+        
+        # Get model prediction
+        features, audio_padded = extract_features(audio)
+        predicted_spell = model.predict([features])[0]
+        confidence = model.predict_proba([features])[0].max()
+        
+        while True:
+            choice = input(f"\nAccept '{predicted_spell}'? (y/n/p/s/q): ").strip().lower()
+            
+            if choice in ['y', '']:
+                # Accept prediction
+                labeled_audio.append(audio_padded)
+                labels.append(predicted_spell)
+                features_list.append(features)
+                #print(f"✓ Labeled as '{predicted_spell}'")
+                break
+            
+            elif choice == 'n':
+                # Reject - ask for correct label
+                #print(f"\nAvailable spells:")
+                #for j, spell in enumerate(spell_list, 1):
+                #    print(f"  {j}. {spell}")
+                
+                while True:
+                    correct = input("Enter spell name or number: ").strip()
+        
+                    # Check if it's a valid spell name
+                    if correct in spell_list:
+                        correct_spell = correct
+                        break
+                    else:
+                        #print("Invalid spell! Try again.")
+                        pass
+                
+                labeled_audio.append(audio_padded)
+                labels.append(correct_spell)
+                features_list.append(features)
+                print(f"✓ Labeled as '{correct_spell}'")
+                break
+            
+            elif choice == 'p':
+                # Play again
+                #print("Playing audio...")
+                sd.play(audio, 16000)
+                sd.wait()
+            
+            elif choice == 's':
+                # Skip
+                #print("⊗ Skipped")
+                break
+            
+            elif choice == 'q':
+                # Quit
+                #print("\nQuitting...")
+                return labeled_audio, labels
+            
+            else:
+                pass
+                #print("Invalid choice!")
+
+        with open(f'data/{dataset_name}.pkl', 'wb') as f:
+            pickle.dump([features_list, labels], f)
+        with open(f'data/{dataset_name}_audio.pkl', 'wb') as f:
+            pickle.dump([labeled_audio, labels], f)
     
-    # Pitch shift variations
-    augmented_samples.append(librosa.effects.pitch_shift(audio, sr=sr, n_steps=1))
-    augmented_samples.append(librosa.effects.pitch_shift(audio, sr=sr, n_steps=-1))
-    augmented_samples.append(librosa.effects.pitch_shift(audio, sr=sr, n_steps=2))
-    augmented_samples.append(librosa.effects.pitch_shift(audio, sr=sr, n_steps=-2))
-    
-    # Add noise variations
-    for noise_level in [0.003, 0.005, 0.008]:
-        noise = np.random.randn(len(audio))
-        augmented_samples.append(audio + noise_level * noise)
-    
-    # Volume variations
-    augmented_samples.append(audio * 0.8)  # Quieter
-    augmented_samples.append(audio * 1.2)  # Louder
-    
-    # Combinations
-    temp = librosa.effects.time_stretch(audio, rate=0.95)
-    temp = librosa.effects.pitch_shift(temp, sr=sr, n_steps=1)
-    augmented_samples.append(temp + 0.004 * np.random.randn(len(temp)))
-    
-    return augmented_samples
+    print(f"\n✓ Labeled {len(labels)} samples total")
+    return labeled_audio, labels
