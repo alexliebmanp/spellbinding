@@ -2,30 +2,30 @@
 # Format: 'spellname': 'key1', 'key2'
 
 # Control
-'levioso': '', ''
-'glacius': '', ''
+'levioso': 'f1', '1'
+'glacius': 'f3', '1'
 'transformation': '', ''
-'arresto momentum': '', ''
+'arresto momentum': 'f2', '1'
 
 # Damage
-'incendio': '', ''
+'incendio': 'f1', '3'
 'bombarda': '', ''
-'expelliarmus': '', ''
-'confringo': '', ''
-'diffindo': '', ''
+'expelliarmus': 'f1', '4'
+'confringo': 'f2', '3'
+'diffindo': 'f2`', '4'
 
 # Force
-'accio': '', ''
-'depulso': '', ''
-'descendo': '', ''
-'flipendo': '', ''
+'accio': 'f1', '2'
+'depulso': 'f2', '2'
+'descendo': 'f3', '2'
+'flipendo': 'f3', '3'
 
 # Utility
-'lumos': '', ''
-'reparo': '', ''
-'wingardium leviosa': '', ''
+'lumos': 'f4', '1'
+'reparo': 'f4', '2'
+'wingardium leviosa': 'f4', '3'
 
 # Transfiguration
-'evanesco': '', ''
-'alter': '', ''
-'conjure': '', ''
+# 'evanesco': '', ''
+# 'alter': '', ''
+# 'conjure': '', ''
