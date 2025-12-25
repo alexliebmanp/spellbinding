@@ -9,15 +9,15 @@ import librosa
 from spellcasting import retrieve_spellbook
 
 # tensor flow
-#from keras import optimizers
-#from tensorflow.keras import layers, regularizers
-#from keras.layers import LSTM
-#from keras.layers import Dense, Reshape, Dropout
-#from keras.models import Sequential
-#from tensorflow.keras.utils import to_categorical
-#from tensorflow.keras.callbacks import EarlyStopping, ReduceLROnPlateau
-#import keras.ops as ops
-#import keras
+from keras import optimizers
+from tensorflow.keras import layers, regularizers
+from keras.layers import LSTM
+from keras.layers import Dense, Reshape, Dropout
+from keras.models import Sequential
+from tensorflow.keras.utils import to_categorical
+from tensorflow.keras.callbacks import EarlyStopping, ReduceLROnPlateau
+import keras.ops as ops
+import keras
 
 # scitkit learn
 from sklearn.model_selection import train_test_split
@@ -50,10 +50,6 @@ class Model():
         # trim and normalize audio
         X = self.trim_and_normalize_audio(X)
 
-        # preprocess data
-        X = self.preprocess_X(X)
-        y = self.preprocess_y(y)
-
         # split 
         X_train, X_test, y_train, y_test = train_test_split(X, y, test_size=test_size)
 
@@ -64,6 +60,7 @@ class Model():
         self.X_test = X_test
         self.y_test = y_test
         self.spells = spells
+        self.num_spells = len(spells)
 
     def trim_and_normalize_audio(self, X):
 
@@ -95,10 +92,15 @@ class Model():
 
 class randomForest(Model):
 
-    def __init__(self, name, dataset_name, n_estimator=100, random_state=42, sr=SR, duration=4, test_size=0.2):
+    def __init__(self, name, dataset_name, n_estimator=100, random_state=42, sr=SR, duration=2, test_size=0.2):
 
         # parent class init function
         super().__init__(name, dataset_name, sr, duration, test_size)
+
+        # preprocess data
+        self.X = self.preprocess_X(self.X)
+        self.X_train = self.preprocess_X(self.X_train)
+        self.X_test = self.preprocess_X(self.X_test)
 
         # setup model
         self.model = RandomForestClassifier(n_estimators=n_estimator, random_state=random_state)
@@ -113,9 +115,6 @@ class randomForest(Model):
             features = self.extract_features(audio)
             features_list.append(features)
         return features_list
-
-    def preprocess_y(self, y):
-        return y
 
     def fit(self):
         self.model.fit(self.X_train, self.y_train)
@@ -145,10 +144,58 @@ class randomForest(Model):
 
 class CNN(Model):
 
-    def __init__(self):
+    def __init__(self, name, dataset_name, n_neurons=[32, 64, 128], n_dense=128, filter_sizes=[(3,3), (3,3), (3,3)], activations=['relu', 'relu', 'relu'], sr=SR, duration=2, test_size=0.2):
         
         # parent class init function
         super().__init__(name, dataset_name, sr, duration, test_size)
+
+        # preprocess data
+        self.X = self.preprocess_X(self.X)
+        self.X_train = self.preprocess_X(self.X_train)
+        self.X_test = self.preprocess_X(self.X_test)
+        
+        # preprocess labels
+        self.preprocess_y()
+
+        # setup model - can make arbitrary later
+        input_shape = self.X_train.shape[1:]
+        model = keras.Sequential([
+            # First conv block
+            layers.Conv2D(n_neurons[0], filter_sizes[0], activation=activations[0], input_shape=input_shape),
+            layers.BatchNormalization(),
+            layers.MaxPooling2D((2, 2)),
+            layers.Dropout(0.25),
+            
+            # Second conv block
+            layers.Conv2D(n_neurons[1], filter_sizes[1], activation=activations[1]),
+            layers.BatchNormalization(),
+            layers.MaxPooling2D((2, 2)),
+            layers.Dropout(0.25),
+            
+            # Third conv block
+            layers.Conv2D(n_neurons[2], filter_sizes[2], activation=activations[2]),
+            layers.BatchNormalization(),
+            layers.MaxPooling2D((2, 2)),
+            layers.Dropout(0.25),
+            
+            # Flatten and dense layers
+            layers.Flatten(),
+            layers.Dense(n_dense, activation='relu'),
+            layers.Dropout(0.5),
+            layers.Dense(self.num_spells, activation='softmax')
+        ])
+
+        # Compile
+        model.compile(
+        optimizer='adam',
+        loss='sparse_categorical_crossentropy',
+        metrics=['accuracy']
+        )
+
+        self.model = model
+        self.fit()
+        self.evaluate()
+        self.save_model()
 
     def preprocess_X(self, X):
 
@@ -160,17 +207,75 @@ class CNN(Model):
 
         return X
 
-    def preprocess_y(self, y):
-        return y
+    def preprocess_y(self):
+        # sparse integer representation
+        self.label_encoder = LabelEncoder()
+        self.y_train_encoded = self.label_encoder.fit_transform(self.y_train)  # fit AND transform
+        self.y_test_encoded = self.label_encoder.transform(self.y_test)  
 
     def fit(self):
-        return 0
+        
+        # train
+        callbacks = [
+            EarlyStopping(monitor='val_loss', patience=15, restore_best_weights=True),
+            ReduceLROnPlateau(monitor='val_loss', factor=0.5, patience=5, min_lr=1e-7)
+        ]
+        self.history = self.model.fit(
+        self.X_train, self.y_train_encoded,
+        epochs=100,
+        batch_size=32,
+        validation_split=0.2,
+        callbacks=callbacks,
+        verbose=1
+        )
 
-    def predict(self):
-        return 0
+    def predict(self, audio):
+        
+        # process
+        audio = self.trim_and_normalize_audio([audio])
+        audio = self.preprocess_X(audio)[0]
+
+        # predict
+        prediction_probs = self.model.predict(np.array([audio]))
+        predicted_class_idx = np.argmax(prediction_probs, axis=1)[0]
+        prediction = self.label_encoder.inverse_transform([predicted_class_idx])[0]
+        confidence = prediction_probs[0,predicted_class_idx]
+
+        return prediction, confidence
+
 
     def evaluate(self):
-        return 0
+
+        self.model.summary()
+
+        test_loss, test_accuracy = self.model.evaluate(self.X_test, self.y_test_encoded)
+        print(f"\nTest accuracy: {test_accuracy:.4f}")
+
+        plt.figure(figsize=(12, 4))
+
+        plt.subplot(1, 2, 1)
+        plt.plot(self.history.history['loss'], label='train')
+        plt.plot(self.history.history['val_loss'], label='val')
+        plt.title('Loss')
+        plt.legend()
+
+        plt.subplot(1, 2, 2)
+        plt.plot(self.history.history['accuracy'], label='train')
+        plt.plot(self.history.history['val_accuracy'], label='val')
+        plt.title('Accuracy')
+        plt.legend()
+
+        plt.show()
+
+        # Get predictions on test data
+        y_pred_probs = self.model.predict(self.X_test)
+        y_pred = np.argmax(y_pred_probs, axis=1)
+
+        # Create confusion matrix
+        cm = confusion_matrix(self.y_test_encoded, y_pred)
+        disp = ConfusionMatrixDisplay(cm)
+        disp.plot()
+        plt.show()
 
     def audio_to_spectrogram(self, audio, n_mels=128, n_fft=2048, hop_length=512):
         """
@@ -203,7 +308,7 @@ class CNN(Model):
             if audio.ndim > 1:
                 audio = audio.squeeze()
             
-            spec = audio_to_spectrogram(audio)
+            spec = self.audio_to_spectrogram(audio)
             spectrograms.append(spec)
         
         # Stack into array

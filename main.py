@@ -12,7 +12,7 @@ print("Game should be in focus...")
 SR = 16000
 SILENCE_THRESHOLD = 0.02
 SILENCE_DURATION = 0.25
-CONFIDENCE_THRESHOLD = 0.1
+CONFIDENCE_THRESHOLD = 0.95
 MIN_AUDIO_LENGTH = 0.5
 DEBUG = True # print things
 SAVEDATA = False # save audio and features for future analysis
