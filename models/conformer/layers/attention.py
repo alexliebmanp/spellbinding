@@ -98,96 +98,29 @@ class MultiHeadSelfAttention(nn.Module):
             output: Attention output of shape (batch, time, d_model)
             new_cache: Updated (k, v) cache if use_cache=True, else None
         """
-        B, T, D = x.shape
+        B, T, C = x.shape
 
         # TODO: Implement forward pass
         #
-        # ==================== Step 1: Project to Q, K, V ====================
-        #   q = self.q_proj(x)  # [B, T, D]
-        #   k = self.k_proj(x)  # [B, T, D]
-        #   v = self.v_proj(x)  # [B, T, D]
+        # Steps:
+        # 1. Project x to Q, K, V
+        # 2. Reshape to multi-head: [B, T, D] → [B, H, T, head_dim]
+        #    HINT: view() then transpose()
+        # 3. (Optional) Handle KV cache - concatenate cached K,V with new
+        # 4. Compute scores: (Q @ K^T) * scale
+        # 5. Apply causal mask if self.causal (mask future positions with -inf)
+        # 6. Apply padding mask if provided
+        # 7. Softmax + dropout
+        # 8. Attend: scores @ V
+        # 9. Reshape back: [B, H, T, head_dim] → [B, T, D]
+        #    HINT: transpose() then contiguous().view()
+        # 10. Output projection
         #
-        # ==================== Step 2: Reshape to multi-head format ====================
-        #   [B, T, D] → [B, T, num_heads, head_dim] → [B, num_heads, T, head_dim]
-        #   Use: q = q.view(B, T, self.num_heads, self.head_dim).transpose(1, 2)
-        #   Same for k and v
-        #
-        # ==================== Step 3: Handle KV cache (optional) ====================
-        #   KV caching is used for efficient autoregressive generation.
-        #   Instead of recomputing K, V for all previous tokens, we cache them.
-        #
-        #   if kv_cache is not None:
-        #       cached_k, cached_v = kv_cache
-        #       # Concatenate cached with new: [B, H, T_cached, D] + [B, H, T_new, D]
-        #       k = torch.cat([cached_k, k], dim=2)  # dim=2 is sequence dimension
-        #       v = torch.cat([cached_v, v], dim=2)
-        #
-        #   # Prepare cache for return (if use_cache=True)
-        #   new_cache = (k, v) if use_cache else None
-        #
-        #   Note: After concatenation:
-        #   - q has shape [B, H, T_new, head_dim]   (only new queries)
-        #   - k has shape [B, H, T_total, head_dim] (all keys including cached)
-        #   - v has shape [B, H, T_total, head_dim] (all values including cached)
-        #
-        # ==================== Step 4: Compute attention scores ====================
-        #   scores = (q @ k.transpose(-2, -1)) * self.scale  # [B, H, T_new, T_total]
-        #
-        # ==================== Step 5: Apply causal mask (if self.causal) ====================
-        #   Causal mask prevents attending to future positions.
-        #
-        #   if self.causal:
-        #       # Create mask where True = masked (can't attend)
-        #       # For KV cache: need to handle offset (new queries attend to all past keys)
-        #       causal_mask = self._create_causal_mask(T_total, device=x.device)
-        #       # If using KV cache, only need last T_new rows of the mask
-        #       if kv_cache is not None:
-        #           causal_mask = causal_mask[-T:, :]  # [T_new, T_total]
-        #       scores = scores.masked_fill(causal_mask, float('-inf'))
-        #
-        # ==================== Step 6: Apply optional padding mask ====================
-        #   if mask is not None:
-        #       # Expand mask to [B, 1, 1, T] for broadcasting
-        #       mask = mask.unsqueeze(1).unsqueeze(2)
-        #       scores = scores.masked_fill(mask, float('-inf'))
-        #
-        # ==================== Step 7: Softmax and dropout ====================
-        #   attn_weights = F.softmax(scores, dim=-1)
-        #   attn_weights = self.dropout(attn_weights)
-        #
-        # ==================== Step 8: Apply attention to values ====================
-        #   attn_output = attn_weights @ v  # [B, H, T_new, head_dim]
-        #
-        # ==================== Step 9: Reshape back ====================
-        #   [B, H, T, head_dim] → [B, T, H, head_dim] → [B, T, D]
-        #   attn_output = attn_output.transpose(1, 2).contiguous().view(B, T, D)
-        #
-        # ==================== Step 10: Output projection ====================
-        #   output = self.out_proj(attn_output)
-        #
-        # ==================== BONUS: FlashAttention ====================
-        #   PyTorch 2.0+ has F.scaled_dot_product_attention which uses FlashAttention
-        #   when available. It's much faster and memory efficient for long sequences.
-        #
-        #   # Instead of steps 4-8, you can use:
-        #   attn_output = F.scaled_dot_product_attention(
-        #       q, k, v,
-        #       attn_mask=mask,           # Optional padding mask
-        #       dropout_p=self.dropout.p if self.training else 0.0,
-        #       is_causal=self.causal,    # Handles causal masking internally
-        #   )
-        #
-        #   Benefits of FlashAttention:
-        #   - O(N) memory instead of O(N²) for attention matrix
-        #   - Fused CUDA kernels = faster
-        #   - Automatic causal masking optimization
-        #
-        #   Caveat: Can't inspect attention weights (they're never materialized)
+        # BONUS: F.scaled_dot_product_attention does steps 4-8 with FlashAttention
 
         pass  # Replace with your implementation
 
-        # Return output and optionally the cache
-        new_cache = None  # Set to (k, v) if use_cache=True
+        new_cache = None
         return output, new_cache
 
     def _create_causal_mask(self, seq_len: int, device: torch.device) -> torch.Tensor:
@@ -204,30 +137,8 @@ class MultiHeadSelfAttention(nn.Module):
         """
         # TODO: Create lower triangular mask
         #
-        # HINT: We want a mask where True = "don't attend" (future positions)
-        #
-        #   torch.triu(torch.ones(seq_len, seq_len), diagonal=1)
-        #
-        #   For seq_len=4, this gives:
-        #        0  1  2  3   (key positions)
-        #   0 [  0  1  1  1 ]  ← query 0 can only see key 0
-        #   1 [  0  0  1  1 ]  ← query 1 can see keys 0, 1
-        #   2 [  0  0  0  1 ]  ← query 2 can see keys 0, 1, 2
-        #   3 [  0  0  0  0 ]  ← query 3 can see all keys
-        #   (query positions)
-        #
-        #   1 = masked (can't attend), 0 = can attend
-        #
-        # Then convert to bool: .bool()
-        #
-        # For KV caching with offset:
-        #   If you have cached 50 tokens and processing 1 new token,
-        #   you need a mask of shape [1, 51] where the new query can
-        #   attend to all 51 keys (50 cached + 1 new).
-        #
-        #   In this case, create full [51, 51] mask and take last row:
-        #   mask = self._create_causal_mask(51, device)[-1:, :]  # [1, 51]
-        #
+        # Return True for positions that should be MASKED (future positions)
+        # HINT: torch.triu(..., diagonal=1) gives upper triangle
         pass
 
 
