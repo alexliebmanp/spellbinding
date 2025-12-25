@@ -25,6 +25,172 @@ import math
 from typing import Optional, Tuple
 
 
+# =============================================================================
+# Positional Encoding Options (implement one)
+# =============================================================================
+
+
+class RelativePositionalEncoding(nn.Module):
+    """
+    Relative Positional Encoding as used in the original Conformer paper.
+
+    Instead of adding absolute position embeddings to the input, this adds a
+    BIAS to attention scores based on the relative distance between positions.
+
+    Key insight: Position i attending to position j should depend on (j - i),
+    not on the absolute values of i and j. This makes the model translation-invariant.
+
+    The bias is learned and added to attention scores BEFORE softmax:
+        scores = (Q @ K^T + relative_bias) / sqrt(d_k)
+
+    Args:
+        d_model: Model dimension
+        max_len: Maximum sequence length to support (default: 1000)
+
+    References:
+        - Conformer paper: https://arxiv.org/abs/2005.08100
+        - Transformer-XL (original relative PE): https://arxiv.org/abs/1901.02860
+    """
+
+    def __init__(self, d_model: int, max_len: int = 1000):
+        super().__init__()
+
+        self.d_model = d_model
+        self.max_len = max_len
+
+        # TODO: Implement relative positional encoding
+        #
+        # HINTS:
+        #
+        # 1. Relative positions range from -(max_len-1) to +(max_len-1)
+        #    Total possible relative positions: 2 * max_len - 1
+        #
+        # 2. Create a learnable embedding table:
+        #    self.embeddings = nn.Embedding(2 * max_len - 1, d_model)
+        #
+        # 3. To get the bias for position i attending to position j:
+        #    relative_pos = j - i
+        #    # Shift to positive index: relative_pos + (max_len - 1)
+        #    bias = self.embeddings(shifted_relative_pos)
+        #
+        # 4. You'll need to compute a (seq_len, seq_len) matrix of relative positions
+        #    and look up the corresponding embeddings
+        #
+        # 5. The output should be compatible with attention scores shape:
+        #    (batch, num_heads, seq_len, seq_len) or broadcastable to it
+
+        pass  # Replace with your implementation
+
+    def forward(self, seq_len: int) -> torch.Tensor:
+        """
+        Compute relative positional bias for a sequence.
+
+        Args:
+            seq_len: Current sequence length
+
+        Returns:
+            Relative position bias of shape (seq_len, seq_len) or (1, 1, seq_len, seq_len)
+            that can be added to attention scores
+        """
+        # TODO: Implement forward pass
+        #
+        # Step 1: Create a matrix of relative positions
+        #         positions = torch.arange(seq_len)
+        #         relative_positions = positions.unsqueeze(1) - positions.unsqueeze(0)
+        #         # This gives: [[0, -1, -2, ...], [1, 0, -1, ...], [2, 1, 0, ...], ...]
+        #
+        # Step 2: Shift to positive indices
+        #         relative_positions = relative_positions + (self.max_len - 1)
+        #
+        # Step 3: Look up embeddings
+        #         bias = self.embeddings(relative_positions)  # (seq_len, seq_len, d_model)
+        #
+        # Step 4: You may need to project or reshape depending on how you integrate
+        #         with attention. Common approaches:
+        #         a) Project to num_heads and reshape to (1, num_heads, seq_len, seq_len)
+        #         b) Use a single scalar per position pair (simpler, fewer params)
+        #
+        # Return the bias tensor
+
+        pass  # Replace with your implementation
+
+
+class RotaryPositionalEncoding(nn.Module):
+    """
+    Rotary Position Embedding (RoPE) - used in LLaMA, GPT-NeoX, etc.
+
+    RoPE encodes position by ROTATING the query and key vectors. The rotation
+    angle depends on position, so the dot product Q·K naturally encodes
+    relative position information.
+
+    Key insight: Rotating Q and K by position-dependent angles means their
+    dot product depends only on relative position (due to rotation properties).
+
+    This is applied to Q and K BEFORE computing attention scores:
+        Q_rotated = apply_rotary(Q, positions)
+        K_rotated = apply_rotary(K, positions)
+        scores = Q_rotated @ K_rotated^T / sqrt(d_k)
+
+    Args:
+        d_model: Model dimension
+        max_len: Maximum sequence length (default: 1000)
+        base: Base for the sinusoidal frequencies (default: 10000)
+
+    References:
+        - RoFormer paper: https://arxiv.org/abs/2104.09864
+        - LLaMA implementation: widely available on GitHub
+
+    NOTE: This is provided as an alternative to RelativePositionalEncoding.
+          RoPE is more common in modern LLMs, while Conformer uses relative PE.
+          Implement this later if you want to experiment!
+    """
+
+    def __init__(self, d_model: int, max_len: int = 1000, base: int = 10000):
+        super().__init__()
+
+        # TODO: Implement RoPE (optional, for future experimentation)
+        #
+        # HINTS:
+        #
+        # 1. Precompute frequencies:
+        #    inv_freq = 1.0 / (base ** (torch.arange(0, d_model, 2) / d_model))
+        #
+        # 2. Precompute sin/cos for all positions:
+        #    positions = torch.arange(max_len)
+        #    angles = positions.unsqueeze(1) * inv_freq.unsqueeze(0)
+        #    cos_cached = angles.cos()
+        #    sin_cached = angles.sin()
+        #
+        # 3. Apply rotation to Q/K:
+        #    def rotate(x, cos, sin):
+        #        x1, x2 = x[..., ::2], x[..., 1::2]  # Split into pairs
+        #        rotated = torch.stack([
+        #            x1 * cos - x2 * sin,
+        #            x1 * sin + x2 * cos
+        #        ], dim=-1).flatten(-2)
+        #        return rotated
+
+        pass  # Implement later if desired
+
+    def forward(self, x: torch.Tensor, positions: Optional[torch.Tensor] = None):
+        """
+        Apply rotary embeddings to input tensor.
+
+        Args:
+            x: Input tensor (Q or K) of shape (batch, num_heads, seq_len, head_dim)
+            positions: Optional position indices, defaults to 0, 1, 2, ...
+
+        Returns:
+            Rotated tensor of same shape
+        """
+        pass  # Implement later if desired
+
+
+# =============================================================================
+# Main Attention Module
+# =============================================================================
+
+
 class MultiHeadSelfAttention(nn.Module):
     """
     Multi-Head Self-Attention with optional causal masking and KV caching.
