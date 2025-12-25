@@ -47,11 +47,12 @@ class Model():
         X = X[mask]
         y = y[mask]
 
-        # trim audio
-        X = [self.trim_audio(x) for x in X]
+        # trim and normalize audio
+        X = self.trim_and_normalize_audio(X)
 
         # preprocess data
-        X, y = self.preprocess(X, y)
+        X = self.preprocess_X(X)
+        y = self.preprocess_y(y)
 
         # split 
         X_train, X_test, y_train, y_test = train_test_split(X, y, test_size=test_size)
@@ -64,17 +65,22 @@ class Model():
         self.y_test = y_test
         self.spells = spells
 
-    def trim_audio(self, audio):
+    def trim_and_normalize_audio(self, X):
 
-        # Pad/trim to consistent length
-        if audio.ndim == 2:
-            audio = audio.flatten() 
-        target_length = self.sr * self.duration
-        if len(audio) < target_length:
-            audio = np.pad(audio, (0, target_length - len(audio)))
-        else:
-            audio = audio[:target_length]
-        return audio
+        X_trimmed = []
+        for audio in X:
+            # Pad/trim to consistent length
+            if audio.ndim == 2:
+                audio = audio.flatten() 
+            target_length = self.sr * self.duration
+            if len(audio) < target_length:
+                audio = np.pad(audio, (0, target_length - len(audio)))
+            else:
+                audio = audio[:target_length]
+            audio = audio/np.abs(audio).max()
+            X_trimmed.append(audio)
+
+        return X_trimmed
 
     def load_data(self, dataset_name):
         # retrieve data
@@ -100,20 +106,23 @@ class randomForest(Model):
         self.evaluate()
         self.save_model()
 
-    def preprocess(self, X, y):
+    def preprocess_X(self, X):
 
         features_list = []
         for audio in X:
-            features, audio = self.extract_features(audio)
+            features = self.extract_features(audio)
             features_list.append(features)
-        return features_list, y
+        return features_list
+
+    def preprocess_y(self, y):
+        return y
 
     def fit(self):
         self.model.fit(self.X_train, self.y_train)
 
     def predict(self, audio):
-        audio = self.trim_audio(audio)
-        features, audio = self.extract_features(audio)
+        audio = self.trim_and_normalize_audio([audio])
+        features = self.preprocess_X(audio)[0]
         spell = self.model.predict([features])[0]
         confidence = self.model.predict_proba([features])[0].max()
         return spell, confidence
@@ -132,15 +141,27 @@ class randomForest(Model):
         chroma = np.mean(librosa.feature.chroma_stft(y=audio, sr=self.sr), axis=1)
         spectral_contrast = np.mean(librosa.feature.spectral_contrast(y=audio, sr=self.sr), axis=1)
         
-        return np.concatenate([mfcc_mean, mfcc_std, chroma, spectral_contrast]), audio
+        return np.concatenate([mfcc_mean, mfcc_std, chroma, spectral_contrast])
 
 class CNN(Model):
 
     def __init__(self):
-        return 0
+        
+        # parent class init function
+        super().__init__(name, dataset_name, sr, duration, test_size)
 
-    def preprocess(self):
-        return 0
+    def preprocess_X(self, X):
+
+        # get the right shape
+        X = np.expand_dims(X, axis=-1)
+
+        # convert to spectrogram
+        X = self.create_spectrogram_dataset(X)
+
+        return X
+
+    def preprocess_y(self, y):
+        return y
 
     def fit(self):
         return 0
@@ -150,5 +171,48 @@ class CNN(Model):
 
     def evaluate(self):
         return 0
+
+    def audio_to_spectrogram(self, audio, n_mels=128, n_fft=2048, hop_length=512):
+        """
+        Convert audio signal to mel spectrogram
+        
+        audio: 1D array of audio samples
+        sr: sample rate
+        n_mels: number of mel bands
+        """
+        # Compute mel spectrogram
+        mel_spec = librosa.feature.melspectrogram(
+            y=audio, 
+            sr=self.sr, 
+            n_mels=n_mels,
+            n_fft=n_fft,
+            hop_length=hop_length
+        )
+        
+        # Convert to log scale (dB)
+        log_mel_spec = librosa.power_to_db(mel_spec, ref=np.max)
+        
+        return log_mel_spec
+
+    def create_spectrogram_dataset(self, X):
+        """Convert all audio samples to spectrograms"""
+        spectrograms = []
+        
+        for audio in X:
+            # Remove the extra dimension if present
+            if audio.ndim > 1:
+                audio = audio.squeeze()
+            
+            spec = audio_to_spectrogram(audio)
+            spectrograms.append(spec)
+        
+        # Stack into array
+        spectrograms = np.array(spectrograms)
+        
+        # Add channel dimension for CNN (like RGB in images)
+        # Shape: (num_samples, n_mels, time_steps, 1)
+        spectrograms = np.expand_dims(spectrograms, axis=-1)
+        
+        return spectrograms
 
 
