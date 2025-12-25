@@ -26,164 +26,181 @@ from typing import Optional, Tuple
 
 
 # =============================================================================
-# Positional Encoding Options (implement one)
+# Part 3b: Positional Encoding
+#
+# HISTORICAL NOTE:
+#   The original Conformer paper (2020) used learned Relative Positional Encoding
+#   from Transformer-XL, which adds a bias to attention scores.
+#
+#   We implement RoPE (Rotary Position Embedding) instead because:
+#   1. Simpler - no learned parameters, just rotation
+#   2. Elegant - relative position falls out of the math naturally
+#   3. Modern - used by LLaMA, Mistral, GPT-NeoX, and most 2023+ models
+#   4. Extensible - easy to add YaRN for longer context if needed
+#
+#   Both encode RELATIVE position (not absolute), which is what matters.
 # =============================================================================
-
-
-class RelativePositionalEncoding(nn.Module):
-    """
-    Relative Positional Encoding as used in the original Conformer paper.
-
-    Instead of adding absolute position embeddings to the input, this adds a
-    BIAS to attention scores based on the relative distance between positions.
-
-    Key insight: Position i attending to position j should depend on (j - i),
-    not on the absolute values of i and j. This makes the model translation-invariant.
-
-    The bias is learned and added to attention scores BEFORE softmax:
-        scores = (Q @ K^T + relative_bias) / sqrt(d_k)
-
-    Args:
-        d_model: Model dimension
-        max_len: Maximum sequence length to support (default: 1000)
-
-    References:
-        - Conformer paper: https://arxiv.org/abs/2005.08100
-        - Transformer-XL (original relative PE): https://arxiv.org/abs/1901.02860
-    """
-
-    def __init__(self, d_model: int, max_len: int = 1000):
-        super().__init__()
-
-        self.d_model = d_model
-        self.max_len = max_len
-
-        # TODO: Implement relative positional encoding
-        #
-        # HINTS:
-        #
-        # 1. Relative positions range from -(max_len-1) to +(max_len-1)
-        #    Total possible relative positions: 2 * max_len - 1
-        #
-        # 2. Create a learnable embedding table:
-        #    self.embeddings = nn.Embedding(2 * max_len - 1, d_model)
-        #
-        # 3. To get the bias for position i attending to position j:
-        #    relative_pos = j - i
-        #    # Shift to positive index: relative_pos + (max_len - 1)
-        #    bias = self.embeddings(shifted_relative_pos)
-        #
-        # 4. You'll need to compute a (seq_len, seq_len) matrix of relative positions
-        #    and look up the corresponding embeddings
-        #
-        # 5. The output should be compatible with attention scores shape:
-        #    (batch, num_heads, seq_len, seq_len) or broadcastable to it
-
-        pass  # Replace with your implementation
-
-    def forward(self, seq_len: int) -> torch.Tensor:
-        """
-        Compute relative positional bias for a sequence.
-
-        Args:
-            seq_len: Current sequence length
-
-        Returns:
-            Relative position bias of shape (seq_len, seq_len) or (1, 1, seq_len, seq_len)
-            that can be added to attention scores
-        """
-        # TODO: Implement forward pass
-        #
-        # Step 1: Create a matrix of relative positions
-        #         positions = torch.arange(seq_len)
-        #         relative_positions = positions.unsqueeze(1) - positions.unsqueeze(0)
-        #         # This gives: [[0, -1, -2, ...], [1, 0, -1, ...], [2, 1, 0, ...], ...]
-        #
-        # Step 2: Shift to positive indices
-        #         relative_positions = relative_positions + (self.max_len - 1)
-        #
-        # Step 3: Look up embeddings
-        #         bias = self.embeddings(relative_positions)  # (seq_len, seq_len, d_model)
-        #
-        # Step 4: You may need to project or reshape depending on how you integrate
-        #         with attention. Common approaches:
-        #         a) Project to num_heads and reshape to (1, num_heads, seq_len, seq_len)
-        #         b) Use a single scalar per position pair (simpler, fewer params)
-        #
-        # Return the bias tensor
-
-        pass  # Replace with your implementation
 
 
 class RotaryPositionalEncoding(nn.Module):
     """
-    Rotary Position Embedding (RoPE) - used in LLaMA, GPT-NeoX, etc.
+    Rotary Position Embedding (RoPE) - the modern standard for position encoding.
 
-    RoPE encodes position by ROTATING the query and key vectors. The rotation
-    angle depends on position, so the dot product Q·K naturally encodes
-    relative position information.
+    WHAT IT DOES:
+        Rotates Q and K vectors by position-dependent angles before attention.
+        The dot product of rotated vectors naturally encodes relative position.
 
-    Key insight: Rotating Q and K by position-dependent angles means their
-    dot product depends only on relative position (due to rotation properties).
+    WHY IT WORKS:
+        If you rotate Q by angle θ_i and K by angle θ_j, their dot product
+        depends on (θ_i - θ_j) = relative position. It's just rotation math!
 
-    This is applied to Q and K BEFORE computing attention scores:
-        Q_rotated = apply_rotary(Q, positions)
-        K_rotated = apply_rotary(K, positions)
-        scores = Q_rotated @ K_rotated^T / sqrt(d_k)
+        Think of it like clock hands:
+        - Position 0: Q points at 12 o'clock
+        - Position 1: Q points at 1 o'clock
+        - The angle BETWEEN two positions is their relative distance
+
+    HOW TO USE:
+        In attention, BEFORE computing scores:
+            q, k = self.rope(q, k)  # Apply rotation
+            scores = q @ k.transpose(-2, -1) * scale
 
     Args:
-        d_model: Model dimension
-        max_len: Maximum sequence length (default: 1000)
-        base: Base for the sinusoidal frequencies (default: 10000)
+        head_dim: Dimension of each attention head (d_model // num_heads)
+        max_len: Maximum sequence length to precompute (default: 1000)
+        base: Base for frequency computation (default: 10000)
+               Higher = slower rotation = longer-range patterns
 
     References:
         - RoFormer paper: https://arxiv.org/abs/2104.09864
-        - LLaMA implementation: widely available on GitHub
-
-    NOTE: This is provided as an alternative to RelativePositionalEncoding.
-          RoPE is more common in modern LLMs, while Conformer uses relative PE.
-          Implement this later if you want to experiment!
+        - LLaMA: uses RoPE as its only position encoding
     """
 
-    def __init__(self, d_model: int, max_len: int = 1000, base: int = 10000):
+    def __init__(self, head_dim: int, max_len: int = 1000, base: float = 10000.0):
         super().__init__()
 
-        # TODO: Implement RoPE (optional, for future experimentation)
-        #
-        # HINTS:
-        #
-        # 1. Precompute frequencies:
-        #    inv_freq = 1.0 / (base ** (torch.arange(0, d_model, 2) / d_model))
-        #
-        # 2. Precompute sin/cos for all positions:
-        #    positions = torch.arange(max_len)
-        #    angles = positions.unsqueeze(1) * inv_freq.unsqueeze(0)
-        #    cos_cached = angles.cos()
-        #    sin_cached = angles.sin()
-        #
-        # 3. Apply rotation to Q/K:
-        #    def rotate(x, cos, sin):
-        #        x1, x2 = x[..., ::2], x[..., 1::2]  # Split into pairs
-        #        rotated = torch.stack([
-        #            x1 * cos - x2 * sin,
-        #            x1 * sin + x2 * cos
-        #        ], dim=-1).flatten(-2)
-        #        return rotated
+        self.head_dim = head_dim
+        self.max_len = max_len
+        self.base = base
 
-        pass  # Implement later if desired
+        # TODO: Implement RoPE initialization
+        #
+        # STEP 1: Compute inverse frequencies
+        #
+        #   Each pair of dimensions rotates at a different speed.
+        #   Low dimensions = fast rotation (local patterns)
+        #   High dimensions = slow rotation (global patterns)
+        #
+        #   Formula: inv_freq[i] = 1 / (base^(2i/head_dim))
+        #
+        #   inv_freq = 1.0 / (base ** (torch.arange(0, head_dim, 2).float() / head_dim))
+        #   self.register_buffer("inv_freq", inv_freq)
+        #
+        #   register_buffer: saves tensor with model but doesn't train it
+        #
+        # STEP 2: Precompute sin/cos for all positions (optional but faster)
+        #
+        #   positions = torch.arange(max_len).float()
+        #   # Outer product: (max_len,) × (head_dim/2,) → (max_len, head_dim/2)
+        #   angles = positions.unsqueeze(1) * inv_freq.unsqueeze(0)
+        #
+        #   # Cache sin and cos
+        #   self.register_buffer("cos_cached", angles.cos())  # (max_len, head_dim/2)
+        #   self.register_buffer("sin_cached", angles.sin())  # (max_len, head_dim/2)
 
-    def forward(self, x: torch.Tensor, positions: Optional[torch.Tensor] = None):
+        pass  # Replace with your implementation
+
+    def forward(
+        self, q: torch.Tensor, k: torch.Tensor, positions: Optional[torch.Tensor] = None
+    ) -> Tuple[torch.Tensor, torch.Tensor]:
         """
-        Apply rotary embeddings to input tensor.
+        Apply rotary embeddings to query and key tensors.
 
         Args:
-            x: Input tensor (Q or K) of shape (batch, num_heads, seq_len, head_dim)
-            positions: Optional position indices, defaults to 0, 1, 2, ...
+            q: Query tensor of shape (batch, num_heads, seq_len, head_dim)
+            k: Key tensor of shape (batch, num_heads, seq_len, head_dim)
+            positions: Optional position indices of shape (seq_len,)
+                       If None, uses [0, 1, 2, ..., seq_len-1]
 
         Returns:
-            Rotated tensor of same shape
+            q_rotated: Rotated queries, same shape as q
+            k_rotated: Rotated keys, same shape as k
         """
-        pass  # Implement later if desired
+        # TODO: Implement RoPE forward pass
+        #
+        # STEP 1: Get sequence length and positions
+        #
+        #   seq_len = q.shape[2]
+        #   if positions is None:
+        #       positions = torch.arange(seq_len, device=q.device)
+        #
+        # STEP 2: Get sin/cos for these positions
+        #
+        #   cos = self.cos_cached[positions]  # (seq_len, head_dim/2)
+        #   sin = self.sin_cached[positions]  # (seq_len, head_dim/2)
+        #
+        #   # Reshape for broadcasting: (1, 1, seq_len, head_dim/2)
+        #   cos = cos.unsqueeze(0).unsqueeze(0)
+        #   sin = sin.unsqueeze(0).unsqueeze(0)
+        #
+        # STEP 3: Apply rotation
+        #
+        #   The rotation formula for 2D:
+        #       x' = x * cos(θ) - y * sin(θ)
+        #       y' = x * sin(θ) + y * cos(θ)
+        #
+        #   We apply this to pairs of dimensions:
+        #
+        #   def rotate(x, cos, sin):
+        #       # Split into even/odd dimensions (pairs to rotate)
+        #       x1 = x[..., 0::2]  # dims 0, 2, 4, ... (the "x" of each pair)
+        #       x2 = x[..., 1::2]  # dims 1, 3, 5, ... (the "y" of each pair)
+        #
+        #       # Apply 2D rotation to each pair
+        #       rotated_x1 = x1 * cos - x2 * sin
+        #       rotated_x2 = x1 * sin + x2 * cos
+        #
+        #       # Interleave back together
+        #       # Method: stack and reshape
+        #       rotated = torch.stack([rotated_x1, rotated_x2], dim=-1)
+        #       return rotated.flatten(-2)  # Merge last two dims
+        #
+        #   q_rotated = rotate(q, cos, sin)
+        #   k_rotated = rotate(k, cos, sin)
+        #
+        # STEP 4: Return rotated tensors
+        #
+        #   return q_rotated, k_rotated
+
+        pass  # Replace with your implementation
+
+
+class RelativePositionalEncoding(nn.Module):
+    """
+    Relative Positional Encoding (historical - used in original Conformer).
+
+    NOTE: We use RoPE instead (see above). This is here for reference only.
+
+    The original Conformer paper used this approach from Transformer-XL:
+    - Learn an embedding for each relative distance
+    - Add as bias to attention scores: scores = QK^T + bias[relative_pos]
+
+    This works but has drawbacks:
+    - Learned parameters for positions (more params, may overfit)
+    - Harder to extend to longer sequences
+    - More complex integration with attention
+
+    References:
+        - Conformer paper: https://arxiv.org/abs/2005.08100
+        - Transformer-XL: https://arxiv.org/abs/1901.02860
+    """
+
+    def __init__(self, d_model: int, max_len: int = 1000):
+        super().__init__()
+        # Not implemented - use RoPE instead
+        raise NotImplementedError(
+            "Use RotaryPositionalEncoding instead. "
+            "This is here for historical reference only."
+        )
 
 
 # =============================================================================
