@@ -54,9 +54,11 @@ def record_speech(silence_threshold=SILENCE_THRESHOLD, silence_duration=SILENCE_
             time.sleep(0.1)  # Check every 100ms instead of one big sleep
     
     if recording:
+
         audio = np.concatenate(recording)
         #print(f"Done! {len(audio)/samplerate:.1f}s recorded")
         return audio
+
     return np.array([])
 
 def cast_spell(spell, spellbook, delay= 0):
@@ -148,7 +150,6 @@ def collect_training_data(spell_names, dataset_name, samples_per_spell=50, check
     
     X = []
     y = []
-    spellaudio = []
     
     
     for spell in spell_names:
@@ -169,28 +170,22 @@ def collect_training_data(spell_names, dataset_name, samples_per_spell=50, check
                     if accept_or_reject == 'y':
                         print('accepted')
                         accepted = True
-                        features, audio = extract_features(audio)
-                        X.append(features)
+                        X.append(audio)
                         y.append(spell)
-                        spellaudio.append(audio)
                     else:
                         print("try again")
 
                 else:
                     if len(audio)/SR > MIN_AUDIO_LENGTH:
-                        features, audio = extract_features(audio)
-                        X.append(features)
+                        X.append(audio)
                         y.append(spell)
-                        spellaudio.append(audio)
                         accepted = True
 
                 # Save data
                 with open(f'data/{dataset_name}.pkl', 'wb') as f:
                     pickle.dump([X, y], f)
-                with open(f'data/{dataset_name}_audio.pkl', 'wb') as f:
-                    pickle.dump([spellaudio, y], f)
     
-    return np.array(X), np.array(y), np.array(spellaudio)
+    return np.array(X), np.array(y)
 
 def label_audio_files(audio_files, model, dataset_name):
     """
