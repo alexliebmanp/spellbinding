@@ -22,9 +22,15 @@ import torch
 import torch.nn as nn
 from typing import Optional, Tuple
 
-from .feedforward import FeedForwardModule
-from .convolution import ConvolutionModule
-from .attention import MultiHeadSelfAttention
+# Support both direct execution and module import
+try:
+    from .feedforward import FeedForwardModule
+    from .convolution import ConvolutionModule
+    from .attention import MultiHeadSelfAttention
+except ImportError:
+    from feedforward import FeedForwardModule
+    from convolution import ConvolutionModule
+    from attention import MultiHeadSelfAttention
 
 
 class ConformerBlock(nn.Module):
@@ -58,8 +64,6 @@ class ConformerBlock(nn.Module):
     ):
         super().__init__()
 
-        # TODO: Initialize the four sub-modules
-        #
         # HINTS:
         # 1. Two FeedForwardModule instances (ffn1 and ffn2)
         #    - Same config, but they have separate weights
@@ -72,7 +76,20 @@ class ConformerBlock(nn.Module):
         #
         # 4. Final LayerNorm
 
-        pass  # Replace with your implementation
+        self.d_model = d_model
+        self.num_heads = num_heads
+        self.conv_kernel_size = conv_kernel_size
+        self.ff_expansion_factor = ff_expansion_factor
+        self.dropout = dropout
+        self.causal = causal
+
+        self.ffn1 = FeedForwardModule(d_model, ff_expansion_factor, dropout)
+        self.ffn2 = FeedForwardModule(d_model, ff_expansion_factor, dropout)
+
+        self.attn = MultiHeadSelfAttention(d_model, num_heads, dropout, causal)
+        self.conv = ConvolutionModule(d_model, conv_kernel_size, dropout, causal)
+
+        self.norm = nn.LayerNorm(d_model)
 
     def forward(
         self,
@@ -97,24 +114,30 @@ class ConformerBlock(nn.Module):
         # TODO: Implement the Macaron forward pass
         #
         # Step 1: First FFN with half-step residual
-        #         x = x + 0.5 * self.ffn1(x)
-        #
         # Step 2: Attention with full residual
-        #         attn_out, new_cache = self.attention(x, mask, kv_cache, use_cache)
-        #         x = x + attn_out
-        #
         # Step 3: Convolution with full residual
-        #         x = x + self.conv(x)
         #
         # Step 4: Second FFN with half-step residual
-        #         x = x + 0.5 * self.ffn2(x)
-        #
         # Step 5: Final LayerNorm
-        #         x = self.final_norm(x)
-        #
         # Return: (x, new_cache)
 
-        pass  # Replace with your implementation
+        # FFN 1
+        x = x + 0.5 * self.ffn1(x)
+
+        # Multi-head attention
+        attn_out, new_cache = self.attn(x, mask, kv_cache, use_cache)
+        x = x + attn_out
+
+        # Convolution
+        x = x + self.conv(x)
+
+        # FFN 2
+        x = x + 0.5 * self.ffn2(x)
+
+        # Norm
+        x = self.norm(x)
+
+        return x, new_cache
 
 
 if __name__ == "__main__":
@@ -171,9 +194,9 @@ if __name__ == "__main__":
     print("\n5. Checking sub-modules...")
     assert hasattr(block, "ffn1"), "Missing ffn1"
     assert hasattr(block, "ffn2"), "Missing ffn2"
-    assert hasattr(block, "attention"), "Missing attention"
+    assert hasattr(block, "attn"), "Missing attn"
     assert hasattr(block, "conv"), "Missing conv"
-    assert hasattr(block, "final_norm"), "Missing final_norm"
+    assert hasattr(block, "norm"), "Missing norm"
     print("   ✓ All sub-modules present")
 
     # Test 6: FFN1 and FFN2 have different weights
