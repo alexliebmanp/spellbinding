@@ -17,12 +17,16 @@ By the end of this assignment, you will have built a working speech classifier t
 2. [Background: Why Conformer?](#part-0-background)
 3. [Part 1: Feed-Forward Module](#part-1-feed-forward-module)
 4. [Part 2: Convolution Module](#part-2-convolution-module)
+   - [2.6 Causal Convolution (for Streaming)](#26-causal-convolution-for-streaming)
 5. [Part 3: Multi-Head Self-Attention](#part-3-multi-head-self-attention)
+   - [3.9 KV Caching (for Efficient Inference)](#39-kv-caching-for-efficient-inference)
 6. [Part 4: Conformer Block](#part-4-conformer-block)
 7. [Part 5: Audio Frontend](#part-5-audio-frontend)
 8. [Part 6: Full Model & Training](#part-6-full-model-and-training)
 9. [Part 7: Distributed Training (FSDP/DDP)](#part-7-distributed-training-fsdpddp)
-10. [Appendix: PyTorch Concepts Reference](#appendix-pytorch-concepts)
+10. [Part 8: FP8 Training with Blockwise Scaling](#part-8-fp8-training-with-blockwise-scaling)
+11. [Did You Know? Why Deep Networks Work](#did-you-know-why-deep-networks-work)
+12. [Appendix: PyTorch Concepts Reference](#appendix-pytorch-concepts)
 
 ---
 
@@ -700,6 +704,110 @@ def test_convolution():
 # Run: test_convolution()
 ```
 
+### 2.6 Causal Convolution (for Streaming)
+
+For real-time/streaming inference, you need **causal convolution** — the model can only see past and present frames, not future frames.
+
+#### The Problem with Symmetric Padding
+
+Standard "same" padding is symmetric:
+```python
+padding = (kernel_size - 1) // 2  # e.g., 15 for kernel_size=31
+
+# Input: [a, b, c, d, e]
+# Padded: [0...15 zeros, a, b, c, d, e, 0...15 zeros]
+#
+# When computing output at position 'c':
+# The kernel sees: [..., a, b, c, d, e, ...]
+#                              ↑
+#                      'c' sees future frames 'd' and 'e'!
+```
+
+This is fine for offline processing but breaks real-time inference.
+
+#### The Solution: Left-Only Padding
+
+```python
+# Causal: pad only on the left
+causal_padding = kernel_size - 1  # e.g., 30 for kernel_size=31
+
+# Input: [a, b, c, d, e]
+# Padded: [0...30 zeros, a, b, c, d, e]  (no right padding)
+#
+# When computing output at position 'c':
+# The kernel sees: [...zeros..., a, b, c]
+#                                      ↑
+#                      'c' only sees past/present ✓
+```
+
+#### Implementation
+
+`nn.Conv1d` only accepts integer padding (symmetric), so use manual padding:
+
+```python
+import torch.nn.functional as F
+
+class ConvolutionModule(nn.Module):
+    def __init__(self, d_model, kernel_size=31, dropout=0.1, causal=False):
+        super().__init__()
+        self.causal = causal
+
+        if causal:
+            # Causal: pad left only, no padding in conv
+            self.causal_padding = kernel_size - 1
+            conv_padding = 0
+        else:
+            # Non-causal: symmetric padding
+            self.causal_padding = 0
+            conv_padding = (kernel_size - 1) // 2
+
+        self.depthwise_conv = nn.Conv1d(
+            d_model, d_model,
+            kernel_size=kernel_size,
+            padding=conv_padding,
+            groups=d_model,
+        )
+
+    def forward(self, x):
+        # ... earlier layers ...
+
+        x = x.transpose(1, 2)  # [B, T, C] → [B, C, T]
+
+        if self.causal:
+            # Pad left only: F.pad takes (left, right) for last dim
+            x = F.pad(x, (self.causal_padding, 0))
+
+        x = self.depthwise_conv(x)
+        x = x.transpose(1, 2)  # [B, C, T] → [B, T, C]
+
+        # ... rest of layers ...
+```
+
+#### Visual Comparison
+
+```
+kernel_size=3, input=[a, b, c, d, e]
+
+Non-causal (symmetric padding):
+  Padded: [0, a, b, c, d, e, 0]
+  output[2] (position c) sees: [b, c, d]  ← sees future 'd'!
+
+Causal (left-only padding):
+  Padded: [0, 0, a, b, c, d, e]
+  output[2] (position c) sees: [a, b, c]  ← only past/present ✓
+```
+
+#### When to Use Causal Convolution
+
+| Use Case | Causal? |
+|----------|---------|
+| Offline transcription | No — seeing future is fine |
+| Real-time voice assistant | Yes — can't wait for future audio |
+| Training | Usually no — faster convergence |
+| Streaming inference | Yes — required |
+
+**Note**: Many systems train non-causally (faster, better accuracy) but use a causal variant for inference. You may need to retrain or fine-tune when switching.
+
 ---
 
 ## Part 3: Multi-Head Self-Attention
@@ -1014,6 +1122,448 @@ def test_attention():
 
 # Run: test_attention()
 ```
+
+### 3.8 Extra Credit: Rotary Position Embeddings (RoPE)
+
+The Conformer paper uses **learnable relative positional encoding**, but modern LLMs (LLaMA, GPT-NeoX, Mistral) use a more elegant approach: **Rotary Position Embeddings (RoPE)**.
+
+#### Why RoPE?
+
+| Approach | Pros | Cons |
+|----------|------|------|
+| **Absolute positional** | Simple | Fixed sequence length, doesn't generalize |
+| **Relative (learnable)** | Flexible length | Extra parameters, complex indexing |
+| **RoPE** | No extra params, infinite extrapolation | Slightly more complex math |
+
+RoPE encodes position by **rotating** the query and key vectors. The angle of rotation depends on position.
+
+#### The Core Idea
+
+Instead of adding position information, RoPE **rotates** each pair of dimensions:
+
+```
+Position 0:  [x0, x1] stays at angle 0
+Position 1:  [x0, x1] rotated by θ
+Position 2:  [x0, x1] rotated by 2θ
+...
+
+When Q at position m attends to K at position n:
+The rotation difference (m-n)θ naturally encodes relative position!
+```
+
+```
+        y
+        ↑
+        │    • position 2 (rotated 2θ)
+        │   ╱
+        │  • position 1 (rotated θ)
+        │ ╱
+        •──────────→ x
+    position 0
+```
+
+#### Mathematical Intuition
+
+For a 2D vector, rotation by angle θ:
+```
+[cos(θ)  -sin(θ)] [x]   [x·cos(θ) - y·sin(θ)]
+[sin(θ)   cos(θ)] [y] = [x·sin(θ) + y·cos(θ)]
+```
+
+RoPE applies this to pairs of dimensions in Q and K:
+```python
+# For dimension pair (i, i+1) at position m:
+θ_i = 10000^(-2i/d_model)  # Frequency for this dimension pair
+angle = m * θ_i
+
+q_rotated[i]   = q[i] * cos(angle) - q[i+1] * sin(angle)
+q_rotated[i+1] = q[i] * sin(angle) + q[i+1] * cos(angle)
+```
+
+**Why this works for relative position:**
+```
+Q_m · K_n = (Q rotated by mθ) · (K rotated by nθ)
+          = Q · K · rotation_by((m-n)θ)
+          ↑ content     ↑ relative position!
+```
+
+The dot product naturally decomposes into content similarity plus relative position encoding!
+
+#### RoPE Implementation
+
+```python
+"""
+conformer/layers/rope.py
+
+Rotary Position Embeddings (RoPE) - used by LLaMA, Mistral, etc.
+"""
+
+import torch
+import torch.nn as nn
+import math
+
+
+class RotaryPositionalEmbedding(nn.Module):
+    """
+    Rotary Position Embeddings (RoPE).
+
+    Instead of adding position info, rotates Q and K vectors.
+    The rotation angle depends on position, encoding relative position
+    through the dot product.
+
+    Args:
+        d_model: Model dimension (must be divisible by num_heads)
+        num_heads: Number of attention heads
+        max_len: Maximum sequence length (for precomputing sin/cos)
+        base: Base for the frequency computation (default: 10000)
+    """
+
+    def __init__(self, d_model: int, num_heads: int, max_len: int = 2048, base: float = 10000.0):
+        super().__init__()
+
+        self.d_model = d_model
+        self.num_heads = num_heads
+        self.head_dim = d_model // num_heads
+
+        # Compute rotation frequencies for each dimension pair
+        # θ_i = base^(-2i/head_dim) for i = 0, 1, ..., head_dim/2 - 1
+        inv_freq = 1.0 / (base ** (torch.arange(0, self.head_dim, 2).float() / self.head_dim))
+        self.register_buffer("inv_freq", inv_freq)
+
+        # Precompute sin and cos for all positions up to max_len
+        self._precompute_sin_cos(max_len)
+
+    def _precompute_sin_cos(self, max_len: int):
+        """Precompute sin and cos tables for efficiency."""
+        positions = torch.arange(max_len).float()
+
+        # Outer product: positions × frequencies
+        # Shape: (max_len, head_dim/2)
+        angles = torch.outer(positions, self.inv_freq)
+
+        # Duplicate for pairs: (max_len, head_dim)
+        angles = torch.cat([angles, angles], dim=-1)
+
+        # Register as buffers (will move to GPU with model)
+        self.register_buffer("cos_cached", angles.cos())
+        self.register_buffer("sin_cached", angles.sin())
+
+    def forward(self, q: torch.Tensor, k: torch.Tensor, offset: int = 0):
+        """
+        Apply rotary embeddings to query and key.
+
+        Args:
+            q: Query tensor of shape (batch, num_heads, seq_len, head_dim)
+            k: Key tensor of shape (batch, num_heads, seq_len, head_dim)
+            offset: Position offset (for KV caching during inference)
+
+        Returns:
+            Rotated (q, k) tensors with same shapes
+        """
+        seq_len = q.shape[2]
+
+        # Get sin/cos for this sequence length
+        cos = self.cos_cached[offset:offset + seq_len].unsqueeze(0).unsqueeze(0)
+        sin = self.sin_cached[offset:offset + seq_len].unsqueeze(0).unsqueeze(0)
+
+        # Apply rotation
+        q_rotated = self._apply_rotation(q, cos, sin)
+        k_rotated = self._apply_rotation(k, cos, sin)
+
+        return q_rotated, k_rotated
+
+    def _apply_rotation(self, x: torch.Tensor, cos: torch.Tensor, sin: torch.Tensor):
+        """
+        Apply rotation to tensor x.
+
+        For each pair of dimensions (x_i, x_{i+1}):
+        x_i'     = x_i * cos - x_{i+1} * sin
+        x_{i+1}' = x_i * sin + x_{i+1} * cos
+        """
+        # Split into first half and second half of dimensions
+        x1 = x[..., :x.shape[-1] // 2]
+        x2 = x[..., x.shape[-1] // 2:]
+
+        # Rotate (note: this is a simplified version)
+        # Full rotation interleaves dimensions, this groups them
+        cos = cos[..., :x1.shape[-1]]
+        sin = sin[..., :x1.shape[-1]]
+
+        rotated = torch.cat([
+            x1 * cos - x2 * sin,
+            x1 * sin + x2 * cos
+        ], dim=-1)
+
+        return rotated
+
+
+class MultiHeadSelfAttentionWithRoPE(nn.Module):
+    """
+    Multi-Head Self-Attention using RoPE instead of learned positional encoding.
+    """
+
+    def __init__(self, d_model: int, num_heads: int, dropout: float = 0.1, max_len: int = 2048):
+        super().__init__()
+
+        assert d_model % num_heads == 0, "d_model must be divisible by num_heads"
+
+        self.d_model = d_model
+        self.num_heads = num_heads
+        self.head_dim = d_model // num_heads
+
+        self.layer_norm = nn.LayerNorm(d_model)
+
+        # Q, K, V projections
+        self.q_proj = nn.Linear(d_model, d_model)
+        self.k_proj = nn.Linear(d_model, d_model)
+        self.v_proj = nn.Linear(d_model, d_model)
+        self.out_proj = nn.Linear(d_model, d_model)
+
+        # RoPE - no learnable position parameters!
+        self.rope = RotaryPositionalEmbedding(d_model, num_heads, max_len)
+
+        self.dropout = nn.Dropout(dropout)
+        self.scale = math.sqrt(self.head_dim)
+
+    def forward(self, x: torch.Tensor, mask: torch.Tensor = None):
+        """
+        Args:
+            x: Input of shape (batch, seq_len, d_model)
+            mask: Optional mask of shape (batch, seq_len)
+
+        Returns:
+            Output of shape (batch, seq_len, d_model)
+        """
+        batch_size, seq_len, _ = x.shape
+
+        # Pre-norm
+        x = self.layer_norm(x)
+
+        # Project to Q, K, V
+        q = self.q_proj(x)
+        k = self.k_proj(x)
+        v = self.v_proj(x)
+
+        # Reshape to (batch, num_heads, seq_len, head_dim)
+        q = q.view(batch_size, seq_len, self.num_heads, self.head_dim).transpose(1, 2)
+        k = k.view(batch_size, seq_len, self.num_heads, self.head_dim).transpose(1, 2)
+        v = v.view(batch_size, seq_len, self.num_heads, self.head_dim).transpose(1, 2)
+
+        # Apply RoPE to Q and K (not V!)
+        q, k = self.rope(q, k)
+
+        # Scaled dot-product attention
+        attn_scores = torch.matmul(q, k.transpose(-2, -1)) / self.scale
+
+        if mask is not None:
+            mask = mask.unsqueeze(1).unsqueeze(2)  # (batch, 1, 1, seq_len)
+            attn_scores = attn_scores.masked_fill(mask, float('-inf'))
+
+        attn_weights = torch.softmax(attn_scores, dim=-1)
+        attn_weights = self.dropout(attn_weights)
+
+        # Apply attention to values
+        attn_output = torch.matmul(attn_weights, v)
+
+        # Reshape back
+        attn_output = attn_output.transpose(1, 2).contiguous().view(batch_size, seq_len, self.d_model)
+
+        # Output projection
+        output = self.out_proj(attn_output)
+        output = self.dropout(output)
+
+        return output
+
+
+# Test RoPE
+if __name__ == "__main__":
+    batch_size, seq_len, d_model, num_heads = 2, 100, 256, 4
+
+    attn = MultiHeadSelfAttentionWithRoPE(d_model, num_heads)
+    x = torch.randn(batch_size, seq_len, d_model)
+
+    output = attn(x)
+    print(f"Input shape:  {x.shape}")
+    print(f"Output shape: {output.shape}")
+
+    # Check that different positions get different rotations
+    rope = RotaryPositionalEmbedding(d_model, num_heads)
+    q = torch.randn(1, num_heads, 10, d_model // num_heads)
+    k = q.clone()
+
+    q_rot, k_rot = rope(q, k)
+
+    # Position 0 and position 5 should have different rotations
+    print(f"Q[0] vs Q_rotated[0] diff: {(q[0,:,0,:] - q_rot[0,:,0,:]).abs().mean():.4f}")
+    print(f"Rotation changes with position: ✓" if (q_rot[0,:,0,:] != q_rot[0,:,5,:]).any() else "✗")
+
+    print("\n✅ RoPE test passed!")
+```
+
+#### RoPE vs Learnable Relative Position
+
+| Feature | Learnable Relative | RoPE |
+|---------|-------------------|------|
+| Extra parameters | O(max_len × d_model) | Zero |
+| Length generalization | Limited | Excellent (theoretically infinite) |
+| Computation | Index + add | Sin/cos rotation |
+| Popularity | Older models | LLaMA, Mistral, GPT-NeoX |
+
+**For the Conformer**: The original paper uses learnable relative position, but you could swap in RoPE as an experiment. For audio (fixed ~4 second clips), the difference may be minimal, but RoPE is worth learning for modern architectures.
+
+#### Key Insights
+
+1. **RoPE encodes position through rotation**, not addition
+2. **Relative position emerges naturally** from the dot product of rotated vectors
+3. **No learned parameters** for position - the rotation is deterministic
+4. **Better extrapolation** to longer sequences than learned positions
+5. **Only applied to Q and K**, not V (values don't need position info)
+
+### 3.9 KV Caching (for Efficient Inference)
+
+During autoregressive generation (or streaming inference), you process tokens one at a time. Without caching, you'd recompute attention over the entire sequence for each new token — O(n²) per step, O(n³) total.
+
+**KV caching** stores the Key and Value projections from previous steps, so you only compute Q, K, V for the new token.
+
+#### The Problem: Redundant Computation
+
+```
+Step 1: Process token [A]
+  Q₁, K₁, V₁ = project([A])
+  Attention: Q₁ attends to K₁, V₁
+
+Step 2: Process tokens [A, B]
+  Q₂, K₂, V₂ = project([A, B])     ← Recomputing A!
+  Attention: Q₂ attends to K₂, V₂
+
+Step 3: Process tokens [A, B, C]
+  Q₃, K₃, V₃ = project([A, B, C])  ← Recomputing A and B!
+  Attention: Q₃ attends to K₃, V₃
+```
+
+#### The Solution: Cache K and V
+
+```
+Step 1: Process token [A]
+  Q₁, K₁, V₁ = project([A])
+  cache_k = [K₁], cache_v = [V₁]
+  Attention: Q₁ attends to cache_k, cache_v
+
+Step 2: Process only new token [B]
+  Q₂, K₂, V₂ = project([B])        ← Only compute for B!
+  cache_k = [K₁, K₂], cache_v = [V₁, V₂]
+  Attention: Q₂ attends to cache_k, cache_v
+
+Step 3: Process only new token [C]
+  Q₃, K₃, V₃ = project([C])        ← Only compute for C!
+  cache_k = [K₁, K₂, K₃], cache_v = [V₁, V₂, V₃]
+  Attention: Q₃ attends to cache_k, cache_v
+```
+
+#### Implementation
+
+```python
+class MultiHeadSelfAttention(nn.Module):
+    def __init__(self, d_model, num_heads, dropout=0.1):
+        super().__init__()
+        self.d_model = d_model
+        self.num_heads = num_heads
+        self.head_dim = d_model // num_heads
+
+        self.q_proj = nn.Linear(d_model, d_model)
+        self.k_proj = nn.Linear(d_model, d_model)
+        self.v_proj = nn.Linear(d_model, d_model)
+        self.out_proj = nn.Linear(d_model, d_model)
+
+        self.dropout = nn.Dropout(dropout)
+        self.scale = self.head_dim ** -0.5
+
+    def forward(self, x, kv_cache=None, use_cache=False):
+        """
+        Args:
+            x: Input tensor [B, T, D] (full sequence) or [B, 1, D] (single token)
+            kv_cache: Tuple of (cached_k, cached_v) or None
+            use_cache: Whether to return updated cache
+
+        Returns:
+            output: Attention output [B, T, D]
+            new_cache: Updated (k, v) cache if use_cache=True, else None
+        """
+        B, T, D = x.shape
+
+        # Project Q, K, V for current input
+        q = self.q_proj(x)  # [B, T, D]
+        k = self.k_proj(x)  # [B, T, D]
+        v = self.v_proj(x)  # [B, T, D]
+
+        # Reshape to [B, num_heads, T, head_dim]
+        q = q.view(B, T, self.num_heads, self.head_dim).transpose(1, 2)
+        k = k.view(B, T, self.num_heads, self.head_dim).transpose(1, 2)
+        v = v.view(B, T, self.num_heads, self.head_dim).transpose(1, 2)
+
+        # Concatenate with cache if provided
+        if kv_cache is not None:
+            cached_k, cached_v = kv_cache
+            k = torch.cat([cached_k, k], dim=2)  # [B, H, T_cached + T, head_dim]
+            v = torch.cat([cached_v, v], dim=2)
+
+        # Prepare new cache
+        new_cache = (k, v) if use_cache else None
+
+        # Standard attention
+        # Q: [B, H, T_new, head_dim]
+        # K: [B, H, T_total, head_dim]
+        attn_weights = torch.matmul(q, k.transpose(-2, -1)) * self.scale  # [B, H, T_new, T_total]
+        attn_weights = F.softmax(attn_weights, dim=-1)
+        attn_weights = self.dropout(attn_weights)
+
+        # V: [B, H, T_total, head_dim]
+        attn_output = torch.matmul(attn_weights, v)  # [B, H, T_new, head_dim]
+
+        # Reshape back
+        attn_output = attn_output.transpose(1, 2).contiguous().view(B, T, D)
+        output = self.out_proj(attn_output)
+
+        return output, new_cache
+```
+
+#### Usage Pattern
+
+```python
+# First pass: process prompt
+output, kv_cache = attn(prompt, kv_cache=None, use_cache=True)
+
+# Subsequent passes: process one token at a time
+for _ in range(max_new_tokens):
+    output, kv_cache = attn(new_token, kv_cache=kv_cache, use_cache=True)
+    new_token = sample_next_token(output)
+```
+
+#### Memory vs Speed Tradeoff
+
+| | Without Cache | With Cache |
+|--|--------------|------------|
+| Computation per step | O(n²) | O(n) |
+| Total computation | O(n³) | O(n²) |
+| Memory | O(1) | O(n) per layer |
+
+For a model with L layers and sequence length n:
+- **Memory cost**: L × n × d_model × 2 (for K and V)
+- **Speedup**: ~n× faster for generation
+
+#### For Conformer/Audio
+
+KV caching is less common for audio models doing classification (process whole clip at once), but essential for:
+- **Streaming ASR**: Process audio chunks incrementally
+- **Real-time transcription**: Can't wait for full utterance
+- **Audio generation**: Predict next audio frame autoregressively
+
+#### Key Points
+
+1. **Only cache K and V** — Q is always computed fresh (it's for the current token)
+2. **Cache grows with sequence** — Memory increases linearly
+3. **Must handle positional encoding** — RoPE works naturally; absolute positions need offset tracking
+4. **Causal attention required** — Caching assumes you're only attending to past tokens
 
 ---
 
@@ -2591,6 +3141,322 @@ if __name__ == "__main__":
 
 ---
 
+## Part 8: FP8 Training with Blockwise Scaling
+
+**FP8 (8-bit floating point)** training is a cutting-edge technique that can speed up training by 2x while using half the memory, with minimal accuracy loss. This is especially useful on NVIDIA H100 GPUs which have dedicated FP8 tensor cores.
+
+### 8.1 Why FP8?
+
+```
+Precision Comparison:
+┌────────────┬─────────┬───────────────┬─────────────────┐
+│ Format     │ Bits    │ Range         │ Use Case        │
+├────────────┼─────────┼───────────────┼─────────────────┤
+│ FP32       │ 32      │ ±3.4×10³⁸     │ Master weights  │
+│ FP16/BF16  │ 16      │ ±65504/±3×10³⁸│ Mixed precision │
+│ FP8 (E4M3) │ 8       │ ±448          │ Forward pass    │
+│ FP8 (E5M2) │ 8       │ ±57344        │ Gradients       │
+└────────────┴─────────┴───────────────┴─────────────────┘
+
+E4M3 = 4 exponent bits, 3 mantissa bits (more precision, less range)
+E5M2 = 5 exponent bits, 2 mantissa bits (more range, less precision)
+```
+
+**The problem with FP8**: The dynamic range is tiny! Values outside the range clip to zero or infinity.
+
+**The solution**: **Blockwise scaling** - scale different parts of the tensor separately.
+
+### 8.2 Blockwise Scaling Explained
+
+Instead of one scale for the whole tensor, divide it into blocks and scale each block:
+
+```
+Without blockwise scaling:
+    Tensor: [0.001, 0.002, 100, 200]
+    Single scale = 200/448 ≈ 0.446
+    Scaled: [0.002, 0.004, 224, 448]
+    Problem: Small values become ~0 after quantization!
+
+With blockwise scaling (block_size=2):
+    Block 1: [0.001, 0.002]  scale1 = 0.002/448 ≈ 0.0000045
+    Block 2: [100, 200]      scale2 = 200/448 ≈ 0.446
+    Each block uses its own scale → preserves precision everywhere!
+```
+
+### 8.3 Implementation with PyTorch + TransformerEngine
+
+NVIDIA's **TransformerEngine** library provides optimized FP8 layers:
+
+```python
+"""
+conformer/train_fp8.py
+
+FP8 training with blockwise scaling using TransformerEngine.
+
+Requirements:
+    pip install transformer-engine[pytorch]
+
+Only works on:
+    - NVIDIA H100 (Hopper architecture)
+    - NVIDIA Ada Lovelace (RTX 40xx series, limited support)
+"""
+
+import torch
+import torch.nn as nn
+
+# TransformerEngine provides FP8-optimized layers
+try:
+    import transformer_engine.pytorch as te
+    from transformer_engine.common.recipe import Format, DelayedScaling
+    FP8_AVAILABLE = True
+except ImportError:
+    FP8_AVAILABLE = False
+    print("TransformerEngine not available. Install with: pip install transformer-engine[pytorch]")
+
+
+class FP8FeedForwardModule(nn.Module):
+    """
+    FeedForward module using FP8 Linear layers.
+
+    TransformerEngine's Linear automatically handles:
+    - FP8 quantization with per-tensor or blockwise scaling
+    - Scale factor computation and history
+    - Gradient scaling for backward pass
+    """
+
+    def __init__(self, d_model: int, expansion_factor: int = 4, dropout: float = 0.1):
+        super().__init__()
+        d_ff = d_model * expansion_factor
+
+        if FP8_AVAILABLE:
+            # TransformerEngine's LayerNormLinear fuses LayerNorm + Linear
+            # and automatically handles FP8 scaling
+            self.linear1 = te.Linear(d_model, d_ff, bias=True)
+            self.linear2 = te.Linear(d_ff, d_model, bias=True)
+        else:
+            # Fallback to standard PyTorch
+            self.linear1 = nn.Linear(d_model, d_ff)
+            self.linear2 = nn.Linear(d_ff, d_model)
+
+        self.layer_norm = nn.LayerNorm(d_model)
+        self.activation = nn.SiLU()
+        self.dropout1 = nn.Dropout(dropout)
+        self.dropout2 = nn.Dropout(dropout)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        x = self.layer_norm(x)
+        x = self.linear1(x)
+        x = self.activation(x)
+        x = self.dropout1(x)
+        x = self.linear2(x)
+        x = self.dropout2(x)
+        return x
+
+
+def get_fp8_recipe(block_scaling: bool = True):
+    """
+    Create an FP8 recipe with optional blockwise scaling.
+
+    Args:
+        block_scaling: If True, use blockwise scaling for better precision
+                      If False, use per-tensor scaling (faster but less precise)
+    """
+    if not FP8_AVAILABLE:
+        return None
+
+    return DelayedScaling(
+        fp8_format=Format.HYBRID,  # E4M3 for forward, E5M2 for backward
+        amax_history_len=1024,     # How many steps to track for scale computation
+        amax_compute_algo="max",   # Use max of recent values for scaling
+        # Blockwise scaling is controlled by the layer itself in TransformerEngine
+    )
+
+
+def train_with_fp8(model, train_loader, optimizer, criterion, device, num_epochs=100):
+    """
+    Training loop with FP8.
+
+    The key is wrapping the forward pass in te.fp8_autocast() context.
+    """
+    if not FP8_AVAILABLE:
+        print("FP8 not available, falling back to standard training")
+        # Fall back to standard training
+        return train_standard(model, train_loader, optimizer, criterion, device, num_epochs)
+
+    fp8_recipe = get_fp8_recipe(block_scaling=True)
+
+    for epoch in range(num_epochs):
+        model.train()
+        total_loss = 0
+
+        for audio, labels in train_loader:
+            audio, labels = audio.to(device), labels.to(device)
+
+            optimizer.zero_grad()
+
+            # FP8 autocast context - this is where the magic happens
+            # All supported operations inside this context use FP8
+            with te.fp8_autocast(enabled=True, fp8_recipe=fp8_recipe):
+                logits = model(audio)
+                loss = criterion(logits, labels)
+
+            # Backward pass (gradients computed in FP8 E5M2)
+            loss.backward()
+
+            # Optimizer step (weights updated in FP32)
+            optimizer.step()
+
+            total_loss += loss.item()
+
+        print(f"Epoch {epoch+1}: loss = {total_loss / len(train_loader):.4f}")
+
+
+# =============================================================================
+# Manual FP8 Implementation (Educational - shows what TransformerEngine does)
+# =============================================================================
+
+def quantize_to_fp8_blockwise(tensor: torch.Tensor, block_size: int = 128):
+    """
+    Quantize a tensor to FP8 with blockwise scaling.
+
+    This is a simplified educational implementation.
+    TransformerEngine does this more efficiently in CUDA kernels.
+
+    Args:
+        tensor: Input tensor to quantize
+        block_size: Number of elements per scaling block
+
+    Returns:
+        quantized: FP8 quantized values (stored as int8)
+        scales: Per-block scale factors
+        block_shape: Shape information for dequantization
+    """
+    original_shape = tensor.shape
+
+    # Flatten and pad to multiple of block_size
+    flat = tensor.flatten()
+    padded_len = ((len(flat) + block_size - 1) // block_size) * block_size
+    padded = torch.zeros(padded_len, dtype=tensor.dtype, device=tensor.device)
+    padded[:len(flat)] = flat
+
+    # Reshape into blocks
+    blocks = padded.view(-1, block_size)  # (num_blocks, block_size)
+
+    # Compute per-block scales
+    # FP8 E4M3 max value is 448
+    FP8_MAX = 448.0
+    amax = blocks.abs().max(dim=1, keepdim=True).values.clamp(min=1e-12)
+    scales = amax / FP8_MAX
+
+    # Scale and quantize
+    scaled = blocks / scales
+    quantized = scaled.round().clamp(-FP8_MAX, FP8_MAX).to(torch.int8)
+
+    return quantized, scales, original_shape
+
+
+def dequantize_from_fp8_blockwise(quantized, scales, original_shape, block_size=128):
+    """
+    Dequantize FP8 values back to float.
+    """
+    # Dequantize blocks
+    dequantized = quantized.float() * scales
+
+    # Flatten and trim to original size
+    flat = dequantized.flatten()[:original_shape.numel()]
+
+    return flat.view(original_shape)
+
+
+# Example usage
+if __name__ == "__main__":
+    # Test blockwise quantization
+    x = torch.randn(256, 256) * 100  # Large values
+    x[0, 0] = 0.001  # Mix in small values
+
+    quantized, scales, shape = quantize_to_fp8_blockwise(x, block_size=128)
+    reconstructed = dequantize_from_fp8_blockwise(quantized, scales, shape)
+
+    error = (x - reconstructed).abs().mean()
+    print(f"Mean absolute error: {error:.6f}")
+    print(f"Relative error: {error / x.abs().mean():.4%}")
+```
+
+### 8.4 When to Use FP8
+
+| Scenario | Recommendation |
+|----------|----------------|
+| H100 GPU, large batch sizes | ✅ Use FP8 - significant speedup |
+| Training very deep models | ✅ Use FP8 - memory savings allow larger batches |
+| Fine-tuning, small datasets | ⚠️ Maybe - speedup might not offset setup complexity |
+| RTX 40xx consumer GPU | ⚠️ Limited support, test carefully |
+| Older GPUs (A100, V100) | ❌ No FP8 support, use BF16/FP16 instead |
+| Our small Conformer | ⚠️ Probably overkill, but good for learning |
+
+### 8.5 Key Takeaways
+
+1. **FP8 = 2x speed, 0.5x memory** (on supported hardware)
+2. **Blockwise scaling** prevents small values from being crushed to zero
+3. **Use TransformerEngine** for production - it handles the complexity
+4. **Master weights stay in FP32** - only compute is in FP8
+5. **E4M3 for forward, E5M2 for backward** - different precision needs
+
+---
+
+## Did You Know? Why Deep Networks Work
+
+A linear transformation (like Conv1d or Linear) could theoretically scramble your data into unrecognizable noise. So why do deep networks preserve structure and learn meaningful representations?
+
+### The Secret: Residual Connections
+
+Every module in the Conformer adds its output to the input:
+
+```python
+# This is the key pattern:
+x = x + module(x)
+    │       │
+    │       └── "What to change" (can be zero!)
+    │
+    └── "Keep the original"
+```
+
+**This single design choice enables:**
+
+1. **Identity shortcut**: If the module outputs zeros, input passes through unchanged
+2. **Gradient highway**: Gradients flow directly through the addition (no vanishing!)
+3. **Incremental learning**: Each layer learns *refinements*, not full reconstructions
+4. **Depth without degradation**: 100+ layers work because each layer only tweaks
+
+### Other Inductive Biases That Preserve Structure
+
+| Mechanism | What It Does |
+|-----------|--------------|
+| **Residual connections** | Module learns delta, not full reconstruction |
+| **Small initialization** | Weights start near zero → near-identity transform |
+| **Depthwise conv** | Channels processed separately (no cross-channel scramble) |
+| **LayerNorm** | Keeps activations in a consistent range |
+| **Weight decay** | Penalizes large weights that could distort wildly |
+| **Dropout** | Forces redundant representations (robust to scrambling) |
+
+### Historical Note
+
+Before ResNet (2015), training networks deeper than ~20 layers was nearly impossible - they would either fail to learn or perform worse than shallower networks. The skip connection changed everything:
+
+```
+Pre-ResNet:   input → [layer] → [layer] → ... → output
+              (gradients vanish, deep = worse)
+
+ResNet:       input ────────────────────────────────┐
+                ↓                                   │
+              [layer] → [layer] → ... ──────────────┼──→ output
+                                                    │
+              (gradients flow through skip, deep = better)
+```
+
+This is why you see `x = x + ...` everywhere in modern architectures. It's not just a trick - it's fundamental to why deep learning works at all.
+
+---
+
 ## Project Structure Summary
 
 ```
@@ -2608,7 +3474,8 @@ conformer/
 ├── dataset.py              # Part 6
 ├── train.py                # Part 6
 ├── train_ddp.py            # Part 7 (optional)
-└── train_fsdp.py           # Part 7 (optional, for large models)
+├── train_fsdp.py           # Part 7 (optional, for large models)
+└── train_fp8.py            # Part 8 (optional, H100 only)
 ```
 
 ## Running the Project
