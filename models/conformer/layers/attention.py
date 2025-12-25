@@ -74,8 +74,8 @@ class MultiHeadSelfAttention(nn.Module):
         self.q_proj = nn.Linear(d_model, d_model)
         self.k_proj = nn.Linear(d_model, d_model)
         self.v_proj = nn.Linear(d_model, d_model)
-        self.out_proj = ...
-        self.dropout = nn.Dropout(0.1)
+        self.out_proj = nn.Linear(d_model, d_model)
+        self.dropout = nn.Dropout(dropout)
 
     def forward(
         self,
@@ -98,10 +98,7 @@ class MultiHeadSelfAttention(nn.Module):
             output: Attention output of shape (batch, time, d_model)
             new_cache: Updated (k, v) cache if use_cache=True, else None
         """
-        B, T, C = x.shape
 
-        # TODO: Implement forward pass
-        #
         # Steps:
         # 1. Project x to Q, K, V
         # 2. Reshape to multi-head: [B, T, D] → [B, H, T, head_dim]
@@ -118,10 +115,103 @@ class MultiHeadSelfAttention(nn.Module):
         #
         # BONUS: F.scaled_dot_product_attention does steps 4-8 with FlashAttention
 
-        pass  # Replace with your implementation
+        B, T, D = x.shape
+
+        # Mask shape is [B, T]
+
+        q = self.q_proj(x)  # B, T, D
+        k = self.k_proj(x)  # B, T, D
+
+        # I think you can leave V in the original embedding subspace
+        # Simplifying LLM architectures: https://arxiv.org/pdf/2311.01906
+        # https://www.youtube.com/watch?v=tIvKXrEDMhk&t=359s
+        # https://github.com/rasbt/LLMs-from-scratch/discussions/454
+        # >> You raise a good question, and I think it is mostly for historical reasons. W_v is not strictly necessary. You might like the Simplifying Transformer Blocks paper (https://arxiv.org/abs/2311.01906) where they demonstrate that you can train a model without the W_v. (It's in the reference of one of the later chapters).
+        # But it ends up just being easy and good to project it!
+        v = self.v_proj(x)  # B, T, D
+
+        # Expand into multiple heads
+        q = q.view(B, T, self.num_heads, self.head_dim)  # B, T, num_heads, head_D
+        k = k.view(B, T, self.num_heads, self.head_dim)  # B, T, num_heads, head_D
+
+        # Transpose the last and second-to-last dimensions
+        q = q.transpose(1, 2)  # B, num_heads, T, head_D
+        # Use permute since 1 trasnpose is not enough
+        k = k.permute(0, 2, 3, 1)  # B, num_heads, head_D, T
+
+        # This will create a Seq x Seq matrix for every head
+        #   A @ B
+
+        #   A shape: [..., M, K]
+        #   B shape: [..., K, N]
+        #   Result:  [..., M, N]
+
+        # scores[b, h, i, j] = "how much does position i attend to position j"
+
+        #   - First T (rows): query positions — "who is asking"
+        #   - Second T (columns): key positions — "who is being attended to"
+
+        #   Visually for one head:
+
+        #                 keys (j)
+        #              0    1    2    3
+        #           ┌────────────────────
+        #        0  │ 0.1  0.3  0.4  0.2   ← query 0 attends to all keys
+        #   q    1  │ 0.2  0.5  0.2  0.1   ← query 1 attends to all keys
+        #   u    2  │ 0.1  0.1  0.7  0.1   ← query 2 attends to all keys
+        #   e    3  │ 0.3  0.2  0.2  0.3   ← query 3 attends to all keys
+        #   r
+        #   (i)
+        scores = q @ k  # B, num_heads, T_query, T_key
+
+        # Need to rescale since dot product is not unit vector
+        # If Q and K have random values with mean 0 and variance 1, then Q @ K^T produces values with variance ≈ head_dim (because you're summing head_dim random products).
+        # This sets variance back to 1
+        scores *= self.scale
+
+        if self.causal:
+            # Use the input tensor's device
+            causal_mask = self._create_causal_mask(T, x.device)
+            # masked_fill_ is in place (as indicated by the second underscore)
+            # fill in everything that is False with -inf
+            scores.masked_fill_(causal_mask, float("-inf"))
+
+        # mask.__bool__ is ambiguous if there is more than 1 element
+        if mask is not None:
+            # unsqueeze - adds a dimension of size 1
+            #   x.unsqueeze(0)   # [1, 2, 3]  - added at position 0
+            #   x.unsqueeze(1)   # [2, 1, 3]  - added at position 1
+            #   x.unsqueeze(-1)  # [2, 3, 1]  - added at the end
+
+            # squeeze - removes dimensions of size 1
+            #   y = torch.randn(1, 3, 1)  # [1, 3, 1]
+            #   y.squeeze()      # [3]       - removes all size-1 dims
+            #   y.squeeze(0)     # [3, 1]    - removes only dim 0
+
+            # Since `mask` is [B, T], we need to make it [B, 1, 1, T]
+            mask = mask.unsqueeze(1).unsqueeze(2)
+            scores.masked_fill_(mask, float("-inf"))
+
+        attn = F.softmax(scores, dim=-1)  # Softmax should be over key value
+
+        attn = self.dropout(attn)
+
+        # v is (B, T_value, d_model)
+        # attn is (B, num_heads, T_query, T_key)
+        # I need to reshape v to be B, num_heads, T_value, head_dim
+        v = v.view(B, T, self.num_heads, self.head_dim).transpose(1, 2)
+        out = attn @ v  # (B, num_heads, T, head_dim)
+
+        # Need to reshape to go back to (B, T, num_heads * head_dim)
+        # while preserving contiguous memory for view
+        out = out.transpose(1, 2).contiguous()  # (B, T, num_heads, head_dim)
+        out = out.view(B, T, self.d_model)
+
+        # Consolidate all the heads
+        out = self.out_proj(out)
 
         new_cache = None
-        return output, new_cache
+        return out, new_cache
 
     def _create_causal_mask(self, seq_len: int, device: torch.device) -> torch.Tensor:
         """
@@ -139,7 +229,9 @@ class MultiHeadSelfAttention(nn.Module):
         #
         # Return True for positions that should be MASKED (future positions)
         # HINT: torch.triu(..., diagonal=1) gives upper triangle
-        pass
+        return torch.triu(
+            torch.ones(seq_len, seq_len, device=device), diagonal=1
+        ).bool()
 
 
 if __name__ == "__main__":
