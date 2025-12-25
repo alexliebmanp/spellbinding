@@ -116,33 +116,11 @@ def retrieve_spellbook():
     
     return spellbook
 
-def extract_features(audio, sr=SR, feature_duration=4):
-    """Extract MFCC features from audio."""
-    # Pad/trim to consistent length
-    if audio.ndim == 2:
-        audio = audio.flatten() 
-    target_length = sr * feature_duration
-    if len(audio) < target_length:
-        audio = np.pad(audio, (0, target_length - len(audio)))
-    else:
-        audio = audio[:target_length]
-    
-    # Extract MFCCs
-    mfccs = librosa.feature.mfcc(y=audio.flatten(), sr=sr, n_mfcc=13)
-    mfcc_mean = np.mean(mfccs, axis=1)
-    mfcc_std = np.std(mfccs, axis=1)
-    chroma = np.mean(librosa.feature.chroma_stft(y=audio, sr=sr), axis=1)
-    spectral_contrast = np.mean(librosa.feature.spectral_contrast(y=audio, sr=sr), axis=1)
-    
-    return np.concatenate([mfcc_mean, mfcc_std, chroma, spectral_contrast]), audio
-
 def recognize_spell(audio, model):
     """
     recognize spell given a model
     """
-    features, audio = extract_features(audio)
-    spell = model.predict([features])[0]
-    confidence = model.predict_proba([features])[0].max()
+    spell, confidence = model.predict(audio)
     return spell, confidence
 
 def collect_training_data(spell_names, dataset_name, samples_per_spell=50, check_audio=False):
