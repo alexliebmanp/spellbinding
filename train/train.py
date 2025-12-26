@@ -290,12 +290,6 @@ def train(
     if compile:
         print("Compiling model with torch.compile...")
         model = torch.compile(model)
-        # Warmup pass to trigger compilation before training
-        print("Running warmup pass...")
-        with torch.no_grad():
-            dummy = torch.randn(batch_size, target_length, device=device)
-            _ = model(dummy)
-        print("Warmup complete.")
 
     # Loss and optimizer
     criterion = nn.CrossEntropyLoss()
