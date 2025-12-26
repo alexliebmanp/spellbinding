@@ -14,6 +14,8 @@ Usage:
 
 import os
 import argparse
+import signal
+import sys
 import torch
 import torch.nn as nn
 from torch.utils.data import DataLoader
@@ -38,26 +40,45 @@ except ImportError:
     WANDB_AVAILABLE = False
 
 
+def handle_signal(signum, frame):
+    """Handle SIGTERM/SIGINT gracefully to ensure wandb finishes."""
+    print(f"\nReceived signal {signum}, shutting down...")
+    if WANDB_AVAILABLE and wandb.run is not None:
+        wandb.finish(exit_code=1)
+    sys.exit(1)
+
+
+signal.signal(signal.SIGTERM, handle_signal)
+signal.signal(signal.SIGINT, handle_signal)
+
+
 def train_one_epoch(
     model: nn.Module,
     loader: DataLoader,
     criterion: nn.Module,
     optimizer: torch.optim.Optimizer,
+    scheduler: torch.optim.lr_scheduler.LRScheduler,
     device: torch.device,
     epoch: int,
-) -> tuple[float, float]:
+    use_wandb: bool = False,
+    log_interval: int = 25,
+    max_grad_norm: float = 1.0,
+) -> tuple[float, float, float, float, int]:
     """
     Train for one epoch.
 
     Returns:
-        (average_loss, accuracy)
+        (average_loss, accuracy, avg_grad_norm, avg_batch_time, global_step)
     """
     model.train()
     total_loss = 0.0
     correct = 0
     total = 0
+    total_grad_norm = 0.0
+    total_batch_time = 0.0
 
     for batch_idx, (audio, labels) in enumerate(loader):
+        batch_start = time.time()
         audio, labels = audio.to(device), labels.to(device)
 
         # Zero gradients
@@ -72,22 +93,38 @@ def train_one_epoch(
         # Backward pass
         loss.backward()
 
+        # Compute grad norm before clipping
+        grad_norm = torch.nn.utils.clip_grad_norm_(model.parameters(), max_grad_norm)
+        total_grad_norm += grad_norm.item()
+
         # Optimizer step
         optimizer.step()
 
         # Track metrics
+        batch_time = time.time() - batch_start
+        total_batch_time += batch_time
         total_loss += loss.item()
         predicted = logits.argmax(dim=1)
         correct += (predicted == labels).sum().item()
         total += labels.size(0)
 
-        # Print progress
-        if batch_idx % 50 == 0:
+        # Print progress and log to wandb
+        if batch_idx % log_interval == 0:
             print(f"  Batch {batch_idx}/{len(loader)}, Loss: {loss.item():.4f}")
+            global_step = epoch * len(loader) + batch_idx
+            if use_wandb:
+                wandb.log(
+                    {"train/loss": loss.item(), "train/grad_norm": grad_norm.item()},
+                    step=global_step,
+                )
 
+    # Final global_step for this epoch (last batch)
+    global_step = epoch * len(loader) + len(loader) - 1
     avg_loss = total_loss / len(loader)
     accuracy = correct / total
-    return avg_loss, accuracy
+    avg_grad_norm = total_grad_norm / len(loader)
+    avg_batch_time = total_batch_time / len(loader)
+    return avg_loss, accuracy, avg_grad_norm, avg_batch_time, global_step
 
 
 @torch.no_grad()
@@ -136,12 +173,14 @@ def train(
     num_epochs: int = 50,
     learning_rate: float = 1e-4,
     weight_decay: float = 0.01,
+    max_grad_norm: float = 1.0,
     # Audio settings
     target_length: int = 16000,  # 1 second
     # Hardware
     device: Optional[str] = None,
     num_workers: int = 4,
     # Logging
+    log_interval: int = 25,
     # Find your wandb API key at: https://wandb.ai/authorize
     use_wandb: bool = True,
     wandb_project: str = "audio-alex",
@@ -166,6 +205,7 @@ def train(
 
     # Initialize wandb
     if use_wandb and WANDB_AVAILABLE:
+        os.environ["WANDB_HEARTBEAT_SECONDS"] = "60"
         wandb.init(
             project=wandb_project,
             name=wandb_run_name,
@@ -177,6 +217,7 @@ def train(
                 "num_epochs": num_epochs,
                 "learning_rate": learning_rate,
                 "weight_decay": weight_decay,
+                "max_grad_norm": max_grad_norm,
                 "target_length": target_length,
                 "device": str(device),
             },
@@ -204,6 +245,7 @@ def train(
     except Exception as e:
         print(f"ERROR loading datasets: {e}", flush=True)
         import traceback
+
         traceback.print_exc()
         raise
     print(f"  Train samples: {len(train_dataset)}")
@@ -249,73 +291,84 @@ def train(
     # Training loop
     best_val_acc = 0.0
 
-    for epoch in range(num_epochs):
-        start_time = time.time()
-        print(f"\nEpoch {epoch + 1}/{num_epochs}")
+    try:
+        for epoch in range(num_epochs):
+            start_time = time.time()
+            print(f"\nEpoch {epoch + 1}/{num_epochs}")
 
-        # Train
-        train_loss, train_acc = train_one_epoch(
-            model, train_loader, criterion, optimizer, device, epoch
-        )
-
-        # Evaluate
-        val_loss, val_acc = evaluate(model, val_loader, criterion, device)
-
-        # Step scheduler
-        scheduler.step()
-
-        # Log
-        elapsed = time.time() - start_time
-        current_lr = scheduler.get_last_lr()[0]
-        print(f"  Time: {elapsed:.1f}s")
-        print(f"  Train Loss: {train_loss:.4f}, Train Acc: {train_acc:.2%}")
-        print(f"  Val Loss: {val_loss:.4f}, Val Acc: {val_acc:.2%}")
-        print(f"  LR: {current_lr:.2e}")
-
-        # Log to wandb
-        if use_wandb:
-            wandb.log(
-                {
-                    "epoch": epoch + 1,
-                    "train/loss": train_loss,
-                    "train/accuracy": train_acc,
-                    "val/loss": val_loss,
-                    "val/accuracy": val_acc,
-                    "lr": current_lr,
-                }
+            # Train
+            train_loss, train_acc, avg_grad_norm, avg_batch_time, global_step = train_one_epoch(
+                model,
+                train_loader,
+                criterion,
+                optimizer,
+                scheduler,
+                device,
+                epoch,
+                use_wandb,
+                log_interval,
+                max_grad_norm,
             )
 
-        # Save best model
-        if val_acc > best_val_acc:
-            best_val_acc = val_acc
-            checkpoint_path = os.path.join(save_dir, "best_model.pt")
-            torch.save(
-                {
-                    "epoch": epoch,
-                    "model_state_dict": model.state_dict(),
-                    "optimizer_state_dict": optimizer.state_dict(),
-                    "val_acc": val_acc,
-                    "config": {
-                        "d_model": d_model,
-                        "num_layers": num_layers,
-                        "num_heads": num_heads,
-                        "num_classes": train_dataset.num_classes,
-                    },
-                },
-                checkpoint_path,
-            )
-            print(f"  Saved new best model (acc={val_acc:.2%})")
+            # Evaluate
+            val_loss, val_acc = evaluate(model, val_loader, criterion, device)
 
+            # Step scheduler
+            scheduler.step()
+
+            # Log
+            elapsed = time.time() - start_time
+            current_lr = scheduler.get_last_lr()[0]
+            print(f"  Time: {elapsed:.1f}s, Batch: {avg_batch_time*1000:.1f}ms")
+            print(f"  Train Loss: {train_loss:.4f}, Train Acc: {train_acc:.2%}")
+            print(f"  Val Loss: {val_loss:.4f}, Val Acc: {val_acc:.2%}")
+            print(f"  LR: {current_lr:.2e}, Grad Norm: {avg_grad_norm:.4f}")
+
+            # Log to wandb (epoch metrics at current global_step)
             if use_wandb:
-                wandb.run.summary["best_val_accuracy"] = val_acc
-                wandb.run.summary["best_epoch"] = epoch + 1
+                wandb.log(
+                    {
+                        "train/epoch_loss": train_loss,
+                        "train/epoch_acc": train_acc,
+                        "train/lr": current_lr,
+                        "train/batch_time_ms": avg_batch_time * 1000,
+                        "val/loss": val_loss,
+                        "val/accuracy": val_acc,
+                    },
+                    step=global_step,
+                )
 
-    # Final summary
-    print("\nTraining complete!")
-    print(f"Best validation accuracy: {best_val_acc:.2%}")
+            # Save best model
+            if val_acc > best_val_acc:
+                best_val_acc = val_acc
+                checkpoint_path = os.path.join(save_dir, "best_model.pt")
+                torch.save(
+                    {
+                        "epoch": epoch,
+                        "model_state_dict": model.state_dict(),
+                        "optimizer_state_dict": optimizer.state_dict(),
+                        "val_acc": val_acc,
+                        "config": {
+                            "d_model": d_model,
+                            "num_layers": num_layers,
+                            "num_heads": num_heads,
+                            "num_classes": train_dataset.num_classes,
+                        },
+                    },
+                    checkpoint_path,
+                )
+                print(f"  Saved new best model (acc={val_acc:.2%})")
 
-    if use_wandb:
-        wandb.finish()
+                if use_wandb:
+                    wandb.run.summary["best_val_accuracy"] = val_acc
+                    wandb.run.summary["best_epoch"] = epoch + 1
+
+        # Final summary
+        print("\nTraining complete!")
+        print(f"Best validation accuracy: {best_val_acc:.2%}")
+    finally:
+        if use_wandb:
+            wandb.finish()
 
     return best_val_acc
 
@@ -343,6 +396,7 @@ def main():
     parser.add_argument("--epochs", type=int, default=50, help="Number of epochs")
     parser.add_argument("--lr", type=float, default=1e-4, help="Learning rate")
     parser.add_argument("--weight-decay", type=float, default=0.01, help="Weight decay")
+    parser.add_argument("--max-grad-norm", type=float, default=1.0, help="Max gradient norm for clipping")
 
     # Hardware
     parser.add_argument(
@@ -351,6 +405,9 @@ def main():
     parser.add_argument("--num-workers", type=int, default=4, help="DataLoader workers")
 
     # Logging
+    parser.add_argument(
+        "--log-interval", type=int, default=25, help="Batch logging interval"
+    )
     parser.add_argument("--no-wandb", action="store_true", help="Disable wandb logging")
     # Find your wandb API key at: https://wandb.ai/authorize
     parser.add_argument(
@@ -372,8 +429,10 @@ def main():
         num_epochs=args.epochs,
         learning_rate=args.lr,
         weight_decay=args.weight_decay,
+        max_grad_norm=args.max_grad_norm,
         device=args.device,
         num_workers=args.num_workers,
+        log_interval=args.log_interval,
         use_wandb=not args.no_wandb,
         wandb_project=args.wandb_project,
         wandb_run_name=args.wandb_run_name,

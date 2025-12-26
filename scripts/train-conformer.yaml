@@ -8,6 +8,8 @@ resources:
   accelerators: RTX5090:1
   image_id: vastai/pytorch:cuda-12.9.1-auto
 
+# Working directory (optional) containing the project codebase.
+# Its contents are synced to ~/sky_workdir/ on the cluster.
 workdir: .
 
 # Environment variables - null means "read from local shell environment"
@@ -31,14 +33,7 @@ setup: |
     echo "Downloading SpeechCommands dataset..."
     mkdir -p ./data
     source .venv/bin/activate
-    python -c "
-    import torchaudio
-    print('Downloading SpeechCommands v0.02...')
-    torchaudio.datasets.SPEECHCOMMANDS('./data', download=True, subset='training')
-    torchaudio.datasets.SPEECHCOMMANDS('./data', download=True, subset='validation')
-    torchaudio.datasets.SPEECHCOMMANDS('./data', download=True, subset='testing')
-    print('Download complete!')
-    "
+    python -c "import torchaudio; print('Downloading SpeechCommands v0.02...'); torchaudio.datasets.SPEECHCOMMANDS('./data', download=True, subset='training'); torchaudio.datasets.SPEECHCOMMANDS('./data', download=True, subset='validation'); torchaudio.datasets.SPEECHCOMMANDS('./data', download=True, subset='testing'); print('Download complete!')"
   fi
 
 run: |
@@ -60,7 +55,8 @@ run: |
     --num-layers 4 \
     --num-heads 4 \
     --batch-size 32 \
-    --epochs 50 \
+    --epochs 25 \
     --lr 1e-4 \
+    --log-interval 50 \
     --wandb-project audio-alex \
     --wandb-run-name "conformer-speechcmd-digits"
