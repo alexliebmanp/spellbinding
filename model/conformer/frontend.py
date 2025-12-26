@@ -314,7 +314,7 @@ if __name__ == "__main__":
     print("   ✓ Mel spectrogram has correct dimensions")
 
     print("\n✅ All tests passed!")
-    print(f"\nSummary:")
+    print("\nSummary:")
     print(f"  - Input: {num_samples} samples ({duration_seconds}s @ {sample_rate}Hz)")
     print(f"  - Output: {actual_length} frames × {d_model} dimensions")
     print(

@@ -24,16 +24,55 @@ import os
 
 # The 10 digit classes (subset of full 35 SpeechCommands classes)
 DIGIT_CLASSES = [
-    "zero", "one", "two", "three", "four",
-    "five", "six", "seven", "eight", "nine"
+    "zero",
+    "one",
+    "two",
+    "three",
+    "four",
+    "five",
+    "six",
+    "seven",
+    "eight",
+    "nine",
 ]
 
 # Full SpeechCommands classes (35 total)
 ALL_COMMANDS = [
-    "yes", "no", "up", "down", "left", "right", "on", "off", "stop", "go",
-    "zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine",
-    "bed", "bird", "cat", "dog", "happy", "house", "marvin", "sheila", "tree", "wow",
-    "backward", "forward", "follow", "learn", "visual"
+    "yes",
+    "no",
+    "up",
+    "down",
+    "left",
+    "right",
+    "on",
+    "off",
+    "stop",
+    "go",
+    "zero",
+    "one",
+    "two",
+    "three",
+    "four",
+    "five",
+    "six",
+    "seven",
+    "eight",
+    "nine",
+    "bed",
+    "bird",
+    "cat",
+    "dog",
+    "happy",
+    "house",
+    "marvin",
+    "sheila",
+    "tree",
+    "wow",
+    "backward",
+    "forward",
+    "follow",
+    "learn",
+    "visual",
 ]
 
 
@@ -196,7 +235,9 @@ if __name__ == "__main__":
     audio, label = dataset[0]
     print(f"   Audio shape: {audio.shape}")
     print(f"   Label: {label} ({dataset.idx_to_class[label]})")
-    assert audio.shape == (dataset.target_length,), f"Expected ({dataset.target_length},)"
+    assert audio.shape == (dataset.target_length,), (
+        f"Expected ({dataset.target_length},)"
+    )
     assert 0 <= label < dataset.num_classes
     print("   ✓ Sample retrieval works")
 
@@ -212,6 +253,7 @@ if __name__ == "__main__":
     # Test 4: Check class distribution
     print("\n4. Checking class distribution (first 1000 samples)...")
     from collections import Counter
+
     labels = [dataset[i][1] for i in range(min(1000, len(dataset)))]
     dist = Counter(labels)
     for cls_idx, count in sorted(dist.items()):
