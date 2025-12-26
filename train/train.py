@@ -8,6 +8,9 @@ Usage:
     # With custom settings
     uv run python -m train.train --epochs 50 --batch-size 32 --lr 1e-4
 
+    # With bf16 and torch.compile for faster training
+    uv run python -m train.train --dtype bf16 --compile
+
     # With wandb disabled
     uv run python -m train.train --no-wandb
 """
@@ -63,6 +66,7 @@ def train_one_epoch(
     use_wandb: bool = False,
     log_interval: int = 25,
     max_grad_norm: float = 1.0,
+    autocast_dtype: Optional[torch.dtype] = None,
 ) -> tuple[float, float, float, float, int]:
     """
     Train for one epoch.
@@ -77,30 +81,24 @@ def train_one_epoch(
     total_grad_norm = 0.0
     total_batch_time = 0.0
 
+    use_amp = autocast_dtype is not None
+
     for batch_idx, (audio, labels) in enumerate(loader):
         batch_start = time.time()
-        audio, labels = audio.to(device), labels.to(device)
+        audio, labels = audio.to(device, non_blocking=True), labels.to(device, non_blocking=True)
 
-        # Zero gradients
-        optimizer.zero_grad()
+        optimizer.zero_grad(set_to_none=True)
 
-        # Forward pass
-        logits = model(audio)
+        with torch.amp.autocast(device_type=device.type, dtype=autocast_dtype, enabled=use_amp):
+            logits = model(audio)
+            loss = criterion(logits, labels)
 
-        # Compute loss
-        loss = criterion(logits, labels)
-
-        # Backward pass
         loss.backward()
-
-        # Compute grad norm before clipping
         grad_norm = torch.nn.utils.clip_grad_norm_(model.parameters(), max_grad_norm)
-        total_grad_norm += grad_norm.item()
-
-        # Optimizer step
         optimizer.step()
 
-        # Track metrics
+        total_grad_norm += grad_norm.item()
+
         batch_time = time.time() - batch_start
         total_batch_time += batch_time
         total_loss += loss.item()
@@ -108,7 +106,6 @@ def train_one_epoch(
         correct += (predicted == labels).sum().item()
         total += labels.size(0)
 
-        # Print progress and log to wandb
         if batch_idx % log_interval == 0:
             print(f"  Batch {batch_idx}/{len(loader)}, Loss: {loss.item():.4f}")
             global_step = epoch * len(loader) + batch_idx
@@ -118,7 +115,6 @@ def train_one_epoch(
                     step=global_step,
                 )
 
-    # Final global_step for this epoch (last batch)
     global_step = epoch * len(loader) + len(loader) - 1
     avg_loss = total_loss / len(loader)
     accuracy = correct / total
@@ -133,6 +129,7 @@ def evaluate(
     loader: DataLoader,
     criterion: nn.Module,
     device: torch.device,
+    autocast_dtype: Optional[torch.dtype] = None,
 ) -> tuple[float, float]:
     """
     Evaluate model on a dataset.
@@ -144,12 +141,14 @@ def evaluate(
     total_loss = 0.0
     correct = 0
     total = 0
+    use_amp = autocast_dtype is not None
 
     for audio, labels in loader:
-        audio, labels = audio.to(device), labels.to(device)
+        audio, labels = audio.to(device, non_blocking=True), labels.to(device, non_blocking=True)
 
-        logits = model(audio)
-        loss = criterion(logits, labels)
+        with torch.amp.autocast(device_type=device.type, dtype=autocast_dtype, enabled=use_amp):
+            logits = model(audio)
+            loss = criterion(logits, labels)
 
         total_loss += loss.item()
         predicted = logits.argmax(dim=1)
@@ -179,6 +178,8 @@ def train(
     # Hardware
     device: Optional[str] = None,
     num_workers: int = 4,
+    dtype: str = "fp32",  # fp32, fp16, bf16
+    compile: bool = False,  # Use torch.compile
     # Logging
     log_interval: int = 25,
     # Find your wandb API key at: https://wandb.ai/authorize
@@ -200,6 +201,12 @@ def train(
     device = torch.device(device)
     print(f"Using device: {device}")
 
+    # Parse dtype for autocast
+    dtype_map = {"fp32": None, "fp16": torch.float16, "bf16": torch.bfloat16}
+    autocast_dtype = dtype_map.get(dtype)
+    if dtype != "fp32":
+        print(f"Using mixed precision: {dtype}")
+
     # Create save directory
     os.makedirs(save_dir, exist_ok=True)
 
@@ -220,6 +227,8 @@ def train(
                 "max_grad_norm": max_grad_norm,
                 "target_length": target_length,
                 "device": str(device),
+                "dtype": dtype,
+                "compile": compile,
             },
         )
     elif use_wandb and not WANDB_AVAILABLE:
@@ -277,6 +286,11 @@ def train(
     ).to(device)
     print(f"Model parameters: {model.get_num_params():,}")
 
+    # Optionally compile the model
+    if compile:
+        print("Compiling model with torch.compile...")
+        model = torch.compile(model)
+
     # Loss and optimizer
     criterion = nn.CrossEntropyLoss()
     optimizer = torch.optim.AdamW(
@@ -308,10 +322,11 @@ def train(
                 use_wandb,
                 log_interval,
                 max_grad_norm,
+                autocast_dtype=autocast_dtype,
             )
 
             # Evaluate
-            val_loss, val_acc = evaluate(model, val_loader, criterion, device)
+            val_loss, val_acc = evaluate(model, val_loader, criterion, device, autocast_dtype=autocast_dtype)
 
             # Step scheduler
             scheduler.step()
@@ -403,6 +418,13 @@ def main():
         "--device", type=str, default=None, help="Device (cuda/mps/cpu)"
     )
     parser.add_argument("--num-workers", type=int, default=4, help="DataLoader workers")
+    parser.add_argument(
+        "--dtype", type=str, default="fp32", choices=["fp32", "fp16", "bf16"],
+        help="Training dtype (fp32, fp16, bf16)"
+    )
+    parser.add_argument(
+        "--compile", action="store_true", help="Use torch.compile for faster training"
+    )
 
     # Logging
     parser.add_argument(
@@ -432,6 +454,8 @@ def main():
         max_grad_norm=args.max_grad_norm,
         device=args.device,
         num_workers=args.num_workers,
+        dtype=args.dtype,
+        compile=args.compile,
         log_interval=args.log_interval,
         use_wandb=not args.no_wandb,
         wandb_project=args.wandb_project,
