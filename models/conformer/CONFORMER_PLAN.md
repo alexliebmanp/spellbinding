@@ -3457,6 +3457,32 @@ This is why you see `x = x + ...` everywhere in modern architectures. It's not j
 
 ---
 
+## Dataset Roadmap
+
+Progress from simple to complex datasets:
+
+| Stage | Dataset | Task | Size | Why |
+|-------|---------|------|------|-----|
+| 1 | SpeechCommands | Classification (10-35 classes) | ~2GB | Quick iteration, torchaudio built-in |
+| 2 | Spell Dataset | Classification (16 classes) | ~100MB | Your actual goal |
+| 3 | LibriSpeech | ASR (transcription) | 100-960 hrs | What Conformer paper used |
+
+### Downloading for SkyPilot / Cloud Training
+
+```bash
+# SpeechCommands - download locally, sync to bucket
+python -c "import torchaudio; torchaudio.datasets.SPEECHCOMMANDS('./data', download=True)"
+aws s3 sync ./data s3://your-bucket/datasets/
+
+# In sky.yaml:
+file_mounts:
+  /data: s3://your-bucket/datasets/
+```
+
+Data is stored as `.wav` files in class folders (not parquet).
+
+---
+
 ## Project Structure Summary
 
 ```
