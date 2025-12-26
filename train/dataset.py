@@ -108,38 +108,27 @@ class SpeechCommandsDataset(Dataset):
         self.class_to_idx = {cls: idx for idx, cls in enumerate(self.classes)}
         self.idx_to_class = {idx: cls for cls, idx in self.class_to_idx.items()}
 
-        # TODO: Load the dataset
-        #
-        # HINTS:
-        #
-        # 1. Load SpeechCommands dataset:
-        #    self._dataset = torchaudio.datasets.SPEECHCOMMANDS(
-        #        root=root,
-        #        download=download,
-        #        subset=subset,
-        #    )
-        #
-        # 2. Filter to only the classes we want:
-        #    self._indices = [
-        #        i for i, (waveform, sample_rate, label, speaker_id, utterance_number)
-        #        in enumerate(self._dataset)
-        #        if label in self.classes
-        #    ]
-        #
-        #    Note: This is slow on first run. You could cache the indices.
-        #
-        # 3. For resampling (if source != target sample rate):
-        #    self.resampler = torchaudio.transforms.Resample(
-        #        orig_freq=source_sample_rate,
-        #        new_freq=target_sample_rate
-        #    )
+        # Load SpeechCommands dataset
+        self._dataset = torchaudio.datasets.SPEECHCOMMANDS(
+            root=root,
+            download=download,
+            subset=subset,
+        )
 
-        pass  # Replace with your implementation
+        # Filter to only the classes we want (using internal metadata to avoid loading audio)
+        self._class_set = set(self.classes)
+        self._indices = []
+        for i, file_path in enumerate(self._dataset._walker):
+            # Label is the parent directory name (e.g., ".../zero/abc123.wav" -> "zero")
+            label = os.path.basename(os.path.dirname(file_path))
+            if label in self._class_set:
+                self._indices.append(i)
+
+        # Resampler (SpeechCommands is 16kHz, so usually not needed)
+        self.resampler = None
 
     def __len__(self) -> int:
-        # TODO: Return number of samples
-        # return len(self._indices)
-        pass
+        return len(self._indices)
 
     def __getitem__(self, idx: int) -> Tuple[torch.Tensor, int]:
         """
@@ -149,36 +138,35 @@ class SpeechCommandsDataset(Dataset):
             audio: Tensor of shape (target_length,) - 1D audio waveform
             label: Integer class label
         """
-        # TODO: Implement __getitem__
-        #
-        # Step 1: Get the actual index and load the sample
-        #         actual_idx = self._indices[idx]
-        #         waveform, sample_rate, label, *_ = self._dataset[actual_idx]
-        #
-        # Step 2: Convert to mono if stereo
-        #         if waveform.shape[0] > 1:
-        #             waveform = waveform.mean(dim=0, keepdim=True)
-        #         waveform = waveform.squeeze(0)  # Remove channel dim -> (samples,)
-        #
-        # Step 3: Resample if needed
-        #         if sample_rate != self.target_sample_rate:
-        #             waveform = self.resampler(waveform)
-        #
-        # Step 4: Pad or trim to target_length
-        #         if waveform.shape[0] < self.target_length:
-        #             # Pad with zeros
-        #             padding = self.target_length - waveform.shape[0]
-        #             waveform = torch.nn.functional.pad(waveform, (0, padding))
-        #         else:
-        #             # Trim
-        #             waveform = waveform[:self.target_length]
-        #
-        # Step 5: Get label index
-        #         label_idx = self.class_to_idx[label]
-        #
-        # Return: (waveform, label_idx)
+        # Get the actual index and load the sample
+        actual_idx = self._indices[idx]
+        waveform, sample_rate, label, *_ = self._dataset[actual_idx]
 
-        pass  # Replace with your implementation
+        # Convert to mono if stereo
+        if waveform.shape[0] > 1:
+            waveform = waveform.mean(dim=0, keepdim=True)
+        waveform = waveform.squeeze(0)  # Remove channel dim -> (samples,)
+
+        # Resample if needed
+        if sample_rate != self.target_sample_rate:
+            if self.resampler is None:
+                self.resampler = torchaudio.transforms.Resample(
+                    orig_freq=sample_rate,
+                    new_freq=self.target_sample_rate,
+                )
+            waveform = self.resampler(waveform)
+
+        # Pad or trim to target_length
+        if waveform.shape[0] < self.target_length:
+            padding = self.target_length - waveform.shape[0]
+            waveform = torch.nn.functional.pad(waveform, (0, padding))
+        else:
+            waveform = waveform[: self.target_length]
+
+        # Get label index
+        label_idx = self.class_to_idx[label]
+
+        return waveform, label_idx
 
     @property
     def num_classes(self) -> int:
@@ -191,6 +179,7 @@ def get_dataloaders(
     num_workers: int = 4,
     target_length: int = 16000,
     classes: Optional[List[str]] = None,
+    download: bool = True,
 ) -> Tuple[DataLoader, DataLoader, DataLoader]:
     """
     Create train, validation, and test dataloaders.
@@ -198,22 +187,53 @@ def get_dataloaders(
     Returns:
         train_loader, val_loader, test_loader
     """
-    # TODO: Create datasets and dataloaders
-    #
-    # train_dataset = SpeechCommandsDataset(root, subset="training", ...)
-    # val_dataset = SpeechCommandsDataset(root, subset="validation", ...)
-    # test_dataset = SpeechCommandsDataset(root, subset="testing", ...)
-    #
-    # train_loader = DataLoader(
-    #     train_dataset,
-    #     batch_size=batch_size,
-    #     shuffle=True,
-    #     num_workers=num_workers,
-    #     pin_memory=True,
-    # )
-    # ...
+    classes = classes or DIGIT_CLASSES
 
-    pass  # Replace with your implementation
+    train_dataset = SpeechCommandsDataset(
+        root=root,
+        subset="training",
+        classes=classes,
+        target_length=target_length,
+        download=download,
+    )
+    val_dataset = SpeechCommandsDataset(
+        root=root,
+        subset="validation",
+        classes=classes,
+        target_length=target_length,
+        download=download,
+    )
+    test_dataset = SpeechCommandsDataset(
+        root=root,
+        subset="testing",
+        classes=classes,
+        target_length=target_length,
+        download=download,
+    )
+
+    train_loader = DataLoader(
+        train_dataset,
+        batch_size=batch_size,
+        shuffle=True,
+        num_workers=num_workers,
+        pin_memory=True,
+    )
+    val_loader = DataLoader(
+        val_dataset,
+        batch_size=batch_size,
+        shuffle=False,
+        num_workers=num_workers,
+        pin_memory=True,
+    )
+    test_loader = DataLoader(
+        test_dataset,
+        batch_size=batch_size,
+        shuffle=False,
+        num_workers=num_workers,
+        pin_memory=True,
+    )
+
+    return train_loader, val_loader, test_loader
 
 
 if __name__ == "__main__":

@@ -1,19 +1,18 @@
 """
-Conformer: Convolution-augmented Transformer for Audio Classification
+Conformer: Convolution-augmented Transformer for Audio
 
 A from-scratch implementation for learning purposes.
 
 Usage:
-    from models.conformer import SpellConformer
+    from model.conformer import ConformerEncoder, ConformerForClassification
 
-    model = SpellConformer(num_classes=10)
+    model = ConformerForClassification(num_classes=10)
     audio = torch.randn(1, 64000)  # 4 seconds at 16kHz
     logits = model(audio)
 """
 
-from .model import SpellConformer
+from .model import ConformerEncoder, ConformerForClassification
 from .frontend import AudioFrontend
-from .dataset import SpeechCommandsDataset, DIGIT_CLASSES
 from .layers import (
     FeedForwardModule,
     ConvolutionModule,
@@ -22,10 +21,9 @@ from .layers import (
 )
 
 __all__ = [
-    "SpellConformer",
+    "ConformerEncoder",
+    "ConformerForClassification",
     "AudioFrontend",
-    "SpeechCommandsDataset",
-    "DIGIT_CLASSES",
     "FeedForwardModule",
     "ConvolutionModule",
     "MultiHeadSelfAttention",

@@ -1,103 +1,66 @@
-# SkyPilot Hello World on Vast.ai
-# Usage: sky launch scripts/hello_world.yaml
+# SkyPilot Conformer Training on Vast.ai
+# Usage: sky launch scripts/train-conformer.yaml --env-file .env
 
-name: hello-vastai
+name: train-conformer
 
 resources:
   cloud: vast
-  # These are not used or checked. These must be manually edited for reference only.
   accelerators: RTX5090:1
   image_id: vastai/pytorch:cuda-12.9.1-auto
 
-# Only sync training code, not PDFs/scripts/etc
-file_mounts:
-  ~/train:
-    ./train
-  ~/model:
-    ./model
-  ~/pyproject.toml:
-    ./pyproject.toml
-  ~/uv.lock:
-    ./uv.lock
+workdir: .
+
+# Environment variables - null means "read from local shell environment"
+# Make sure to `source .env` before running `sky launch`
+envs:
+  WANDB_API_KEY: null
 
 setup: |
   # Install uv if not present
   command -v uv || curl -LsSf https://astral.sh/uv/install.sh | sh
   source $HOME/.local/bin/env 2>/dev/null || true
+  export PATH="$HOME/.local/bin:$PATH"
 
   # Sync with CUDA 12.9 index (for RTX 5090 / Blackwell)
   uv sync --index-url https://download.pytorch.org/whl/cu129 --extra-index-url https://pypi.org/simple/ --index-strategy unsafe-best-match
 
-  # Download data
-  
+  # Download SpeechCommands dataset (~2GB) if not already present
+  if [ -d "./data/SpeechCommands/speech_commands_v0.02" ]; then
+    echo "SpeechCommands dataset already exists, skipping download."
+  else
+    echo "Downloading SpeechCommands dataset..."
+    mkdir -p ./data
+    source .venv/bin/activate
+    python -c "
+    import torchaudio
+    print('Downloading SpeechCommands v0.02...')
+    torchaudio.datasets.SPEECHCOMMANDS('./data', download=True, subset='training')
+    torchaudio.datasets.SPEECHCOMMANDS('./data', download=True, subset='validation')
+    torchaudio.datasets.SPEECHCOMMANDS('./data', download=True, subset='testing')
+    print('Download complete!')
+    "
+  fi
 
 run: |
-  echo "=== Working Directory ==="
-  pwd
-  echo ""
+  source .venv/bin/activate
 
-  source ~/.venv/bin/activate
+  echo "=== GPU Info ==="
+  nvidia-smi
 
-  echo "=== CUDA Environment Debug ==="
   echo ""
-  echo "--- CUDA env vars ---"
-  env | grep -i cuda || echo "(no CUDA env vars)"
-  env | grep -i nvidia || echo "(no NVIDIA env vars)"
-  echo ""
-  echo "--- LD_LIBRARY_PATH ---"
-  echo "$LD_LIBRARY_PATH"
-  echo ""
-  echo "--- /usr/local/cuda ---"
-  ls -la /usr/local/cuda 2>/dev/null || echo "/usr/local/cuda not found"
-  cat /usr/local/cuda/version.txt 2>/dev/null || echo "version.txt not found"
-  cat /usr/local/cuda/version.json 2>/dev/null || echo "version.json not found"
-  echo ""
-  echo "--- nvcc version ---"
-  nvcc --version 2>/dev/null || echo "nvcc not found"
-  echo ""
-  echo "--- NVIDIA driver (cat /proc/driver/nvidia/version) ---"
-  cat /proc/driver/nvidia/version 2>/dev/null || echo "nvidia driver info not found"
-  echo ""
-  echo "--- libcuda.so location ---"
-  ldconfig -p 2>/dev/null | grep -i cuda || echo "ldconfig cuda not found"
-  find /usr -name "libcuda.so*" 2>/dev/null | head -5 || echo "libcuda.so not found"
-  echo ""
-  echo "--- libnvidia-ml.so location ---"
-  ldconfig -p 2>/dev/null | grep -i nvml || echo "ldconfig nvml not found"
-  find /usr -name "libnvidia-ml.so*" 2>/dev/null | head -5 || echo "libnvidia-ml.so not found"
-  echo ""
-  echo "--- nvidia-smi location and version ---"
-  which nvidia-smi || echo "nvidia-smi not in PATH"
-  ls -la /usr/bin/nvidia-smi 2>/dev/null || echo "not in /usr/bin"
-  ls -la /usr/local/bin/nvidia-smi 2>/dev/null || echo "not in /usr/local/bin"
-  echo ""
-  echo "=== System Info ==="
-  uname -a
-  echo ""
-  echo "=== GPU Info (nvidia-smi) ==="
-  nvidia-smi 2>&1 || echo "nvidia-smi failed"
-  echo ""
-  echo "=== PyTorch Debug ==="
-  python << 'PYEOF'
-  import torch
-  print(f"PyTorch version: {torch.__version__}")
-  print(f"torch.version.cuda: {torch.version.cuda}")
-  print(f"torch.backends.cudnn.version(): {torch.backends.cudnn.version() if torch.backends.cudnn.is_available() else 'N/A'}")
-  print(f"torch.cuda.is_available(): {torch.cuda.is_available()}")
-  print(f"torch.cuda.device_count(): {torch.cuda.device_count()}")
+  echo "=== PyTorch CUDA Check ==="
+  python -c "import torch; print(f'CUDA available: {torch.cuda.is_available()}'); print(f'Device: {torch.cuda.get_device_name(0) if torch.cuda.is_available() else \"N/A\"}')"
 
-  # Check what CUDA torch was built with
-  print(f"torch.cuda.is_built(): {torch.cuda.is_built() if hasattr(torch.cuda, 'is_built') else 'N/A'}")
-
-  # Try to get more error info
-  if not torch.cuda.is_available():
-      try:
-          torch.cuda.init()
-      except Exception as e:
-          print(f"torch.cuda.init() error: {e}")
-
-  # Check torch library paths
-  print(f"\ntorch.__file__: {torch.__file__}")
-  import torch.utils.cpp_extension as cpp_ext
-  print(f"CUDA_HOME: {cpp_ext.CUDA_HOME}")
-  PYEOF
+  echo ""
+  echo "=== Starting Training ==="
+  python -m train.train \
+    --data-dir ./data \
+    --save-dir ./checkpoints \
+    --d-model 256 \
+    --num-layers 4 \
+    --num-heads 4 \
+    --batch-size 32 \
+    --epochs 50 \
+    --lr 1e-4 \
+    --wandb-project audio-alex \
+    --wandb-run-name "conformer-speechcmd-digits"
