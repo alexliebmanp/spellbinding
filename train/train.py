@@ -21,8 +21,8 @@ from typing import Optional
 import time
 
 # Import from model package
-from model.conformer.model import SpellConformer
-from model.conformer.dataset import SpeechCommandsDataset, DIGIT_CLASSES
+from model.conformer.model import ConformerForClassification
+from train.dataset import SpeechCommandsDataset, DIGIT_CLASSES
 
 
 def train_one_epoch(
