@@ -57,11 +57,59 @@ class AudioFrontend(nn.Module):
         n_fft: int = 400,
         hop_length: int = 160,
         conv_channels: int = 256,
+        dropout: float = 0.1,
     ):
         super().__init__()
 
         self.d_model = d_model
         self.n_mels = n_mels
+        self.sample_rate = sample_rate
+        self.n_fft = n_fft
+        self.hop_length = hop_length
+        self.conv_channels = conv_channels
+
+        # The audio default sample rate is 16 kHz
+        # We want to turn it into a spectrogram with n_mels number of frequency bins
+
+        self.mel_spec = torchaudio.transforms.MelSpectrogram(
+            sample_rate=sample_rate, n_fft=n_fft, hop_length=hop_length, n_mels=n_mels
+        )
+
+        # Padding = 1 so that you go from N inputs to N/2 inputs.
+
+        # Conv2d subsampling layer 1
+        #
+        #   nn.Conv2d(in_channels, out_channels, kernel_size, stride, padding)
+        #   nn.Conv2d(1,           256,          3,           2,      1)
+        #             │            │             │            │       │
+        #             │            │             │            │       └── Pad input by 1 on each side
+        #             │            │             │            │           (keeps output = input/stride)
+        #             │            │             │            │
+        #             │            │             │            └── Move kernel by 2 each step
+        #             │            │             │                (downsamples by 2x)
+        #             │            │             │
+        #             │            │             └── 3×3 kernel (looks at 3×3 patch)
+        #             │            │
+        #             │            └── Output: 256 feature channels
+        #             │
+        #             └── Input: 1 channel (mel spectrogram = grayscale)
+        #
+        #   Input:  (batch, 1,   80,  401)  →  (batch, 256, 40, 200)
+        #   Output shrinks by 2x:  80→40, 401→200
+        #
+        #   Why padding=1? Formula: out = floor((in + 2*pad - kernel) / stride) + 1
+        #                           40  =       (80 + 2     - 3     ) / 2       + 1  ✓
+        self.conv1 = nn.Conv2d(1, conv_channels, kernel_size=3, stride=2, padding=1)
+
+        self.activation = nn.SiLU()  # Just using 1 activation without parameters for both conv activations. If you add parameters to this activation, you need 2.
+
+        self.conv2 = nn.Conv2d(
+            conv_channels, conv_channels, kernel_size=3, stride=2, padding=1
+        )
+
+        self.proj = nn.Linear(conv_channels * (n_mels // 4), d_model)
+
+        self.dropout = nn.Dropout(dropout)
 
         # TODO: Initialize layers
         #
@@ -90,8 +138,6 @@ class AudioFrontend(nn.Module):
         #
         # 6. Optional: Dropout after projection
 
-        pass  # Replace with your implementation
-
     def forward(self, audio: torch.Tensor) -> torch.Tensor:
         """
         Convert raw audio to subsampled features.
@@ -104,6 +150,36 @@ class AudioFrontend(nn.Module):
             features: Feature tensor of shape (batch, time, d_model)
                       e.g., (16, ~100, 256)
         """
+
+        # audio starts out as (B, T) where T can be considered 64000 samples of data in a 4-second clip
+        x = self.mel_spec(audio)  # (B, Frequency [80], Time Bins [~401])
+
+        # Use log space because human hearing is logarithmic, and better for gradients
+        x = torch.log(x + 1e-6)
+
+        # Create dimension for channel (d_model)
+        x = x.unsqueeze(1)  # (B, 1, Frequency, Time)
+
+        # VGGNet insight (2014): Two 3×3 convs are better than one 7×7 conv. Thus we do 2 passes of Conv2d.
+
+        x = self.conv1(x)  # (B, 256, F//2, T//2)
+        x = self.activation(x)
+
+        # Conv2d(256, 256, kernel=3) ≈ Linear(2304, 256) applied at every (x, y) position
+        x = self.conv2(x)  # (B, 256, F//4, T//4)
+        x = self.activation(x)
+
+        # Now we have (B, C, F//4, T//4). However, we want (B, T//4, d_model). Thus we need a linear layer to concat those two different domains into a single embedding.
+        batch, channels, freq, time = x.shape
+        x = x.permute(0, 3, 1, 2)  # (B, T//4, C, F//4)
+        x = x.contiguous().view(batch, time, channels * freq)
+
+        x = self.proj(x)  # (B, T', d_model)
+
+        x = self.dropout(x)
+
+        return x
+
         # TODO: Implement forward pass
         #
         # Step 1: Mel spectrogram
@@ -181,7 +257,9 @@ if __name__ == "__main__":
     print(f"   Output features shape: {output.shape}")
     assert output.ndim == 3, "Output should be 3D (batch, time, d_model)"
     assert output.shape[0] == batch_size, "Batch size mismatch"
-    assert output.shape[2] == d_model, f"d_model mismatch: {output.shape[2]} vs {d_model}"
+    assert output.shape[2] == d_model, (
+        f"d_model mismatch: {output.shape[2]} vs {d_model}"
+    )
     print("   ✓ Shape test passed")
 
     # Test 2: Output length calculation
@@ -191,7 +269,9 @@ if __name__ == "__main__":
     print(f"   Expected time steps: {expected_length}")
     print(f"   Actual time steps: {actual_length}")
     # Allow small difference due to edge effects
-    assert abs(expected_length - actual_length) <= 2, "Length calculation off by too much"
+    assert abs(expected_length - actual_length) <= 2, (
+        "Length calculation off by too much"
+    )
     print("   ✓ Length calculation test passed")
 
     # Test 3: Downsampling ratio
@@ -239,4 +319,6 @@ if __name__ == "__main__":
     print(f"\nSummary:")
     print(f"  - Input: {num_samples} samples ({duration_seconds}s @ {sample_rate}Hz)")
     print(f"  - Output: {actual_length} frames × {d_model} dimensions")
-    print(f"  - Compression: {num_samples} → {actual_length} ({num_samples/actual_length:.0f}x)")
+    print(
+        f"  - Compression: {num_samples} → {actual_length} ({num_samples / actual_length:.0f}x)"
+    )
