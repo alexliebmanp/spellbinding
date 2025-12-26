@@ -180,8 +180,6 @@ class AudioFrontend(nn.Module):
 
         return x
 
-        # TODO: Implement forward pass
-        #
         # Step 1: Mel spectrogram
         #         x = self.mel_spec(audio)  # (batch, n_mels, time)
         #

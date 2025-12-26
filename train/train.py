@@ -20,13 +20,9 @@ from torch.utils.data import DataLoader
 from typing import Optional
 import time
 
-# Support both direct execution and module import
-try:
-    from .model import SpellConformer
-    from .dataset import SpeechCommandsDataset, DIGIT_CLASSES
-except ImportError:
-    from model import SpellConformer
-    from dataset import SpeechCommandsDataset, DIGIT_CLASSES
+# Import from model package
+from model.conformer.model import SpellConformer
+from model.conformer.dataset import SpeechCommandsDataset, DIGIT_CLASSES
 
 
 def train_one_epoch(
@@ -257,16 +253,24 @@ def train(
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Train SpellConformer on SpeechCommands")
+    parser = argparse.ArgumentParser(
+        description="Train SpellConformer on SpeechCommands"
+    )
 
     # Data
     parser.add_argument("--data-dir", type=str, default="./data", help="Data directory")
-    parser.add_argument("--save-dir", type=str, default="./checkpoints", help="Checkpoint directory")
+    parser.add_argument(
+        "--save-dir", type=str, default="./checkpoints", help="Checkpoint directory"
+    )
 
     # Model
     parser.add_argument("--d-model", type=int, default=256, help="Model dimension")
-    parser.add_argument("--num-layers", type=int, default=4, help="Number of Conformer blocks")
-    parser.add_argument("--num-heads", type=int, default=4, help="Number of attention heads")
+    parser.add_argument(
+        "--num-layers", type=int, default=4, help="Number of Conformer blocks"
+    )
+    parser.add_argument(
+        "--num-heads", type=int, default=4, help="Number of attention heads"
+    )
 
     # Training
     parser.add_argument("--batch-size", type=int, default=32, help="Batch size")
@@ -275,7 +279,9 @@ def main():
     parser.add_argument("--weight-decay", type=float, default=0.01, help="Weight decay")
 
     # Hardware
-    parser.add_argument("--device", type=str, default=None, help="Device (cuda/mps/cpu)")
+    parser.add_argument(
+        "--device", type=str, default=None, help="Device (cuda/mps/cpu)"
+    )
     parser.add_argument("--num-workers", type=int, default=4, help="DataLoader workers")
 
     args = parser.parse_args()
