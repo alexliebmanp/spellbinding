@@ -229,6 +229,7 @@ class MultiHeadSelfAttention(nn.Module):
         num_heads: int,
         dropout: float = 0.1,
         causal: bool = False,
+        use_flash_attention: bool = True,  # Use F.scaled_dot_product_attention (FlashAttention2)
     ):
         super().__init__()
 
@@ -240,6 +241,7 @@ class MultiHeadSelfAttention(nn.Module):
             d_model // num_heads
         )  # This is so that heads doesn't affect parameter count
         self.causal = causal
+        self.use_flash_attention = use_flash_attention
 
         # Scaling factor for dot-product attention
         self.scale = self.head_dim**-0.5  # 1 / sqrt(d_k)
@@ -259,6 +261,7 @@ class MultiHeadSelfAttention(nn.Module):
         self.v_proj = nn.Linear(d_model, d_model)
         self.out_proj = nn.Linear(d_model, d_model)
         self.dropout = nn.Dropout(dropout)
+        self.dropout_p = dropout  # Store dropout probability for flash attention
 
     def forward(
         self,
@@ -316,74 +319,94 @@ class MultiHeadSelfAttention(nn.Module):
         # Expand into multiple heads
         q = q.view(B, T, self.num_heads, self.head_dim)  # B, T, num_heads, head_D
         k = k.view(B, T, self.num_heads, self.head_dim)  # B, T, num_heads, head_D
+        v = v.view(B, T, self.num_heads, self.head_dim)  # B, T, num_heads, head_D
 
-        # Transpose the last and second-to-last dimensions
+        # Transpose to (B, num_heads, T, head_D) for attention
         q = q.transpose(1, 2)  # B, num_heads, T, head_D
-        # Use permute since 1 trasnpose is not enough
-        k = k.permute(0, 2, 3, 1)  # B, num_heads, head_D, T
+        k = k.transpose(1, 2)  # B, num_heads, T, head_D
+        v = v.transpose(1, 2)  # B, num_heads, T, head_D
 
-        # This will create a Seq x Seq matrix for every head
-        #   A @ B
+        if self.use_flash_attention:
+            # F.scaled_dot_product_attention uses FlashAttention2 when available
+            # It handles scaling, masking, softmax, and dropout internally
+            attn_mask = None
+            if mask is not None:
+                # Convert padding mask [B, T] -> [B, 1, 1, T] for broadcasting
+                # SDPA expects False = attend, True = mask (same as our convention)
+                attn_mask = mask.unsqueeze(1).unsqueeze(2)
 
-        #   A shape: [..., M, K]
-        #   B shape: [..., K, N]
-        #   Result:  [..., M, N]
+            dropout_p = self.dropout_p if self.training else 0.0
+            out = F.scaled_dot_product_attention(
+                q,
+                k,
+                v,
+                attn_mask=attn_mask,
+                dropout_p=dropout_p,
+                is_causal=self.causal,
+                scale=self.scale,
+            )  # (B, num_heads, T, head_dim)
+        else:
+            # Use permute since 1 transpose is not enough for k
+            k_t = k.permute(0, 1, 3, 2)  # B, num_heads, head_D, T
 
-        # scores[b, h, i, j] = "how much does position i attend to position j"
+            # This will create a Seq x Seq matrix for every head
+            #   A @ B
 
-        #   - First T (rows): query positions — "who is asking"
-        #   - Second T (columns): key positions — "who is being attended to"
+            #   A shape: [..., M, K]
+            #   B shape: [..., K, N]
+            #   Result:  [..., M, N]
 
-        #   Visually for one head:
+            # scores[b, h, i, j] = "how much does position i attend to position j"
 
-        #                 keys (j)
-        #              0    1    2    3
-        #           ┌────────────────────
-        #        0  │ 0.1  0.3  0.4  0.2   ← query 0 attends to all keys
-        #   q    1  │ 0.2  0.5  0.2  0.1   ← query 1 attends to all keys
-        #   u    2  │ 0.1  0.1  0.7  0.1   ← query 2 attends to all keys
-        #   e    3  │ 0.3  0.2  0.2  0.3   ← query 3 attends to all keys
-        #   r
-        #   (i)
-        scores = q @ k  # B, num_heads, T_query, T_key
+            #   - First T (rows): query positions — "who is asking"
+            #   - Second T (columns): key positions — "who is being attended to"
 
-        # Need to rescale since dot product is not unit vector
-        # If Q and K have random values with mean 0 and variance 1, then Q @ K^T produces values with variance ≈ head_dim (because you're summing head_dim random products).
-        # This sets variance back to 1
-        scores *= self.scale
+            #   Visually for one head:
 
-        if self.causal:
-            # Use the input tensor's device
-            causal_mask = self._create_causal_mask(T, x.device)
-            # masked_fill_ is in place (as indicated by the second underscore)
-            # fill in everything that is False with -inf
-            scores.masked_fill_(causal_mask, float("-inf"))
+            #                 keys (j)
+            #              0    1    2    3
+            #           ┌────────────────────
+            #        0  │ 0.1  0.3  0.4  0.2   ← query 0 attends to all keys
+            #   q    1  │ 0.2  0.5  0.2  0.1   ← query 1 attends to all keys
+            #   u    2  │ 0.1  0.1  0.7  0.1   ← query 2 attends to all keys
+            #   e    3  │ 0.3  0.2  0.2  0.3   ← query 3 attends to all keys
+            #   r
+            #   (i)
+            scores = q @ k_t  # B, num_heads, T_query, T_key
 
-        # mask.__bool__ is ambiguous if there is more than 1 element
-        if mask is not None:
-            # unsqueeze - adds a dimension of size 1
-            #   x.unsqueeze(0)   # [1, 2, 3]  - added at position 0
-            #   x.unsqueeze(1)   # [2, 1, 3]  - added at position 1
-            #   x.unsqueeze(-1)  # [2, 3, 1]  - added at the end
+            # Need to rescale since dot product is not unit vector
+            # If Q and K have random values with mean 0 and variance 1, then Q @ K^T produces values with variance ≈ head_dim (because you're summing head_dim random products).
+            # This sets variance back to 1
+            scores *= self.scale
 
-            # squeeze - removes dimensions of size 1
-            #   y = torch.randn(1, 3, 1)  # [1, 3, 1]
-            #   y.squeeze()      # [3]       - removes all size-1 dims
-            #   y.squeeze(0)     # [3, 1]    - removes only dim 0
+            if self.causal:
+                # Use the input tensor's device
+                causal_mask = self._create_causal_mask(T, x.device)
+                # masked_fill_ is in place (as indicated by the second underscore)
+                # fill in everything that is False with -inf
+                scores.masked_fill_(causal_mask, float("-inf"))
 
-            # Since `mask` is [B, T], we need to make it [B, 1, 1, T]
-            mask = mask.unsqueeze(1).unsqueeze(2)
-            scores.masked_fill_(mask, float("-inf"))
+            # mask.__bool__ is ambiguous if there is more than 1 element
+            if mask is not None:
+                # unsqueeze - adds a dimension of size 1
+                #   x.unsqueeze(0)   # [1, 2, 3]  - added at position 0
+                #   x.unsqueeze(1)   # [2, 1, 3]  - added at position 1
+                #   x.unsqueeze(-1)  # [2, 3, 1]  - added at the end
 
-        attn = F.softmax(scores, dim=-1)  # Softmax should be over key value
+                # squeeze - removes dimensions of size 1
+                #   y = torch.randn(1, 3, 1)  # [1, 3, 1]
+                #   y.squeeze()      # [3]       - removes all size-1 dims
+                #   y.squeeze(0)     # [3, 1]    - removes only dim 0
 
-        attn = self.dropout(attn)
+                # Since `mask` is [B, T], we need to make it [B, 1, 1, T]
+                mask = mask.unsqueeze(1).unsqueeze(2)
+                scores.masked_fill_(mask, float("-inf"))
 
-        # v is (B, T_value, d_model)
-        # attn is (B, num_heads, T_query, T_key)
-        # I need to reshape v to be B, num_heads, T_value, head_dim
-        v = v.view(B, T, self.num_heads, self.head_dim).transpose(1, 2)
-        out = attn @ v  # (B, num_heads, T, head_dim)
+            attn = F.softmax(scores, dim=-1)  # Softmax should be over key value
+
+            attn = self.dropout(attn)
+
+            out = attn @ v  # (B, num_heads, T, head_dim)
 
         # Need to reshape to go back to (B, T, num_heads * head_dim)
         # while preserving contiguous memory for view
