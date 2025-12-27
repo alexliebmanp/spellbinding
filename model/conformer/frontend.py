@@ -56,10 +56,13 @@ class AudioFrontend(nn.Module):
         sample_rate: int = 16000,
         n_fft: int = 400,
         hop_length: int = 160,
-        conv_channels: int = 256,
+        conv_channels: int = None,  # Defaults to d_model if not specified
         dropout: float = 0.1,
     ):
         super().__init__()
+
+        if conv_channels is None:
+            conv_channels = d_model  # Scale with model size
 
         self.d_model = d_model
         self.n_mels = n_mels
