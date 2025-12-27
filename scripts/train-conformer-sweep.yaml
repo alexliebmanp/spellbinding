@@ -68,7 +68,7 @@ run: |
       --num-layers $num_layers \
       --num-heads 4 \
       --batch-size 50 \
-      --epochs 50 \
+      --epochs 25 \
       --lr $lr \
       --log-interval 50 \
       --dtype bf16 \
