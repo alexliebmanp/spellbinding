@@ -50,33 +50,13 @@ class ConformerEncoder(nn.Module):
         ff_expansion_factor: int = 4,
         dropout: float = 0.1,
         sample_rate: int = 16000,
+        causal: bool = False,
     ):
         super().__init__()
 
         self.d_model = d_model
         self.num_layers = num_layers
-
-        # 1. Audio Frontend - converts raw audio to features
-        #    self.frontend = AudioFrontend(
-        #        d_model=d_model,
-        #        sample_rate=sample_rate,
-        #        dropout=dropout,
-        #    )
-        #
-        # 2. Stack of Conformer blocks - use nn.ModuleList
-        #    self.blocks = nn.ModuleList([
-        #        ConformerBlock(
-        #            d_model=d_model,
-        #            num_heads=num_heads,
-        #            conv_kernel_size=conv_kernel_size,
-        #            ff_expansion_factor=ff_expansion_factor,
-        #            dropout=dropout,
-        #        )
-        #        for _ in range(num_layers)
-        #    ])
-        #
-        # 3. Final layer norm (optional but common)
-        #    self.norm = nn.LayerNorm(d_model)
+        self.causal = causal
 
         self.frontend = AudioFrontend(
             d_model=d_model, sample_rate=sample_rate, dropout=dropout
@@ -88,7 +68,7 @@ class ConformerEncoder(nn.Module):
                 conv_kernel_size=conv_kernel_size,
                 ff_expansion_factor=ff_expansion_factor,
                 dropout=dropout,
-                causal=False,
+                causal=causal,
             )
             for _ in range(num_layers)
         ])
@@ -161,11 +141,13 @@ class ConformerForClassification(nn.Module):
         ff_expansion_factor: int = 4,
         dropout: float = 0.1,
         sample_rate: int = 16000,
+        causal: bool = False,
     ):
         super().__init__()
 
         self.num_classes = num_classes
         self.d_model = d_model
+        self.causal = causal
 
         # Encoder (composition - has-a)
         self.encoder = ConformerEncoder(
@@ -176,6 +158,7 @@ class ConformerForClassification(nn.Module):
             ff_expansion_factor=ff_expansion_factor,
             dropout=dropout,
             sample_rate=sample_rate,
+            causal=causal,
         )
 
         # Classification head

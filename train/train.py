@@ -180,6 +180,8 @@ def train(
     num_workers: int = 4,
     dtype: str = "fp32",  # fp32, fp16, bf16
     compile: bool = False,  # Use torch.compile
+    # Model variant
+    causal: bool = False,  # Use causal attention for streaming
     # Logging
     log_interval: int = 25,
     # Find your wandb API key at: https://wandb.ai/authorize
@@ -229,6 +231,7 @@ def train(
                 "device": str(device),
                 "dtype": dtype,
                 "compile": compile,
+                "causal": causal,
             },
         )
     elif use_wandb and not WANDB_AVAILABLE:
@@ -283,6 +286,7 @@ def train(
         d_model=d_model,
         num_layers=num_layers,
         num_heads=num_heads,
+        causal=causal,
     ).to(device)
     print(f"Model parameters: {model.get_num_params():,}")
 
@@ -425,6 +429,9 @@ def main():
     parser.add_argument(
         "--compile", action="store_true", help="Use torch.compile for faster training"
     )
+    parser.add_argument(
+        "--causal", action="store_true", help="Use causal attention for streaming"
+    )
 
     # Logging
     parser.add_argument(
@@ -456,6 +463,7 @@ def main():
         num_workers=args.num_workers,
         dtype=args.dtype,
         compile=args.compile,
+        causal=args.causal,
         log_interval=args.log_interval,
         use_wandb=not args.no_wandb,
         wandb_project=args.wandb_project,

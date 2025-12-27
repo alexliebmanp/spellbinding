@@ -54,8 +54,8 @@ run: |
     --d-model 256 \
     --num-layers 4 \
     --num-heads 4 \
-    --batch-size 256 \
-    --epochs 50 \
+    --batch-size 50 \
+    --epochs 20 \
     --lr 1e-4 \
     --log-interval 50 \
     --dtype bf16 \
