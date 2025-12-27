@@ -61,4 +61,4 @@ run: |
     --dtype bf16 \
     --compile \
     --wandb-project audio-alex \
-    --wandb-run-name "conformer-speechcmd-digits-bf16-compile"
+    --wandb-run-name "conformer-speechcmd-bf16-compile"

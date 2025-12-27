@@ -22,20 +22,6 @@ from typing import Optional, Tuple, List
 import os
 
 
-# The 10 digit classes (subset of full 35 SpeechCommands classes)
-DIGIT_CLASSES = [
-    "zero",
-    "one",
-    "two",
-    "three",
-    "four",
-    "five",
-    "six",
-    "seven",
-    "eight",
-    "nine",
-]
-
 # Full SpeechCommands classes (35 total)
 ALL_COMMANDS = [
     "yes",
@@ -83,7 +69,7 @@ class SpeechCommandsDataset(Dataset):
     Args:
         root: Root directory for data (default: "./data")
         subset: "training", "validation", or "testing"
-        classes: List of classes to use (default: digits only)
+        classes: List of classes to use (default: all 35 commands)
         target_sample_rate: Resample audio to this rate (default: 16000)
         target_length: Pad/trim audio to this many samples (default: 16000 = 1 second)
         download: Whether to download if not present (default: True)
@@ -102,7 +88,7 @@ class SpeechCommandsDataset(Dataset):
 
         self.target_sample_rate = target_sample_rate
         self.target_length = target_length
-        self.classes = classes or DIGIT_CLASSES
+        self.classes = classes or ALL_COMMANDS
 
         # Create label mapping
         self.class_to_idx = {cls: idx for idx, cls in enumerate(self.classes)}
@@ -187,7 +173,7 @@ def get_dataloaders(
     Returns:
         train_loader, val_loader, test_loader
     """
-    classes = classes or DIGIT_CLASSES
+    classes = classes or ALL_COMMANDS
 
     train_dataset = SpeechCommandsDataset(
         root=root,
@@ -244,7 +230,7 @@ if __name__ == "__main__":
     dataset = SpeechCommandsDataset(
         root="./data",
         subset="training",
-        classes=DIGIT_CLASSES,
+        classes=ALL_COMMANDS,
         download=True,
     )
     print(f"   ✓ Dataset loaded: {len(dataset)} samples")

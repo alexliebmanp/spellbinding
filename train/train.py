@@ -2,7 +2,7 @@
 Part 6c: Training Script
 
 Usage:
-    # Train on SpeechCommands (digits)
+    # Train on SpeechCommands
     uv run python -m train.train
 
     # With custom settings
@@ -32,7 +32,7 @@ load_dotenv()
 
 # Import from model package
 from model.conformer.model import ConformerForClassification
-from train.dataset import SpeechCommandsDataset, DIGIT_CLASSES
+from train.dataset import SpeechCommandsDataset, ALL_COMMANDS
 
 # Optional wandb import
 try:
@@ -85,11 +85,16 @@ def train_one_epoch(
 
     for batch_idx, (audio, labels) in enumerate(loader):
         batch_start = time.time()
-        audio, labels = audio.to(device, non_blocking=True), labels.to(device, non_blocking=True)
+        audio, labels = (
+            audio.to(device, non_blocking=True),
+            labels.to(device, non_blocking=True),
+        )
 
         optimizer.zero_grad(set_to_none=True)
 
-        with torch.amp.autocast(device_type=device.type, dtype=autocast_dtype, enabled=use_amp):
+        with torch.amp.autocast(
+            device_type=device.type, dtype=autocast_dtype, enabled=use_amp
+        ):
             logits = model(audio)
             loss = criterion(logits, labels)
 
@@ -144,9 +149,14 @@ def evaluate(
     use_amp = autocast_dtype is not None
 
     for audio, labels in loader:
-        audio, labels = audio.to(device, non_blocking=True), labels.to(device, non_blocking=True)
+        audio, labels = (
+            audio.to(device, non_blocking=True),
+            labels.to(device, non_blocking=True),
+        )
 
-        with torch.amp.autocast(device_type=device.type, dtype=autocast_dtype, enabled=use_amp):
+        with torch.amp.autocast(
+            device_type=device.type, dtype=autocast_dtype, enabled=use_amp
+        ):
             logits = model(audio)
             loss = criterion(logits, labels)
 
@@ -182,6 +192,7 @@ def train(
     compile: bool = False,  # Use torch.compile
     # Model variant
     causal: bool = False,  # Use causal attention for streaming
+    download: bool = False,  # Download dataset if needed
     # Logging
     log_interval: int = 25,
     # Find your wandb API key at: https://wandb.ai/authorize
@@ -232,6 +243,7 @@ def train(
                 "dtype": dtype,
                 "compile": compile,
                 "causal": causal,
+                "num_classes": len(ALL_COMMANDS),
             },
         )
     elif use_wandb and not WANDB_AVAILABLE:
@@ -239,20 +251,20 @@ def train(
         use_wandb = False
 
     # Create datasets
-    print("Loading datasets...", flush=True)
+    print(f"Loading datasets ({len(ALL_COMMANDS)} classes)...", flush=True)
     try:
         train_dataset = SpeechCommandsDataset(
             root=data_dir,
             subset="training",
-            classes=DIGIT_CLASSES,
             target_length=target_length,
+            download=download,
         )
         print(f"  Train dataset loaded: {len(train_dataset)} samples", flush=True)
         val_dataset = SpeechCommandsDataset(
             root=data_dir,
             subset="validation",
-            classes=DIGIT_CLASSES,
             target_length=target_length,
+            download=download,
         )
     except Exception as e:
         print(f"ERROR loading datasets: {e}", flush=True)
@@ -315,22 +327,26 @@ def train(
             print(f"\nEpoch {epoch + 1}/{num_epochs}")
 
             # Train
-            train_loss, train_acc, avg_grad_norm, avg_batch_time, global_step = train_one_epoch(
-                model,
-                train_loader,
-                criterion,
-                optimizer,
-                scheduler,
-                device,
-                epoch,
-                use_wandb,
-                log_interval,
-                max_grad_norm,
-                autocast_dtype=autocast_dtype,
+            train_loss, train_acc, avg_grad_norm, avg_batch_time, global_step = (
+                train_one_epoch(
+                    model,
+                    train_loader,
+                    criterion,
+                    optimizer,
+                    scheduler,
+                    device,
+                    epoch,
+                    use_wandb,
+                    log_interval,
+                    max_grad_norm,
+                    autocast_dtype=autocast_dtype,
+                )
             )
 
             # Evaluate
-            val_loss, val_acc = evaluate(model, val_loader, criterion, device, autocast_dtype=autocast_dtype)
+            val_loss, val_acc = evaluate(
+                model, val_loader, criterion, device, autocast_dtype=autocast_dtype
+            )
 
             # Step scheduler
             scheduler.step()
@@ -338,7 +354,7 @@ def train(
             # Log
             elapsed = time.time() - start_time
             current_lr = scheduler.get_last_lr()[0]
-            print(f"  Time: {elapsed:.1f}s, Batch: {avg_batch_time*1000:.1f}ms")
+            print(f"  Time: {elapsed:.1f}s, Batch: {avg_batch_time * 1000:.1f}ms")
             print(f"  Train Loss: {train_loss:.4f}, Train Acc: {train_acc:.2%}")
             print(f"  Val Loss: {val_loss:.4f}, Val Acc: {val_acc:.2%}")
             print(f"  LR: {current_lr:.2e}, Grad Norm: {avg_grad_norm:.4f}")
@@ -415,7 +431,12 @@ def main():
     parser.add_argument("--epochs", type=int, default=50, help="Number of epochs")
     parser.add_argument("--lr", type=float, default=1e-4, help="Learning rate")
     parser.add_argument("--weight-decay", type=float, default=0.01, help="Weight decay")
-    parser.add_argument("--max-grad-norm", type=float, default=1.0, help="Max gradient norm for clipping")
+    parser.add_argument(
+        "--max-grad-norm",
+        type=float,
+        default=1.0,
+        help="Max gradient norm for clipping",
+    )
 
     # Hardware
     parser.add_argument(
@@ -423,14 +444,20 @@ def main():
     )
     parser.add_argument("--num-workers", type=int, default=4, help="DataLoader workers")
     parser.add_argument(
-        "--dtype", type=str, default="fp32", choices=["fp32", "fp16", "bf16"],
-        help="Training dtype (fp32, fp16, bf16)"
+        "--dtype",
+        type=str,
+        default="fp32",
+        choices=["fp32", "fp16", "bf16"],
+        help="Training dtype (fp32, fp16, bf16)",
     )
     parser.add_argument(
         "--compile", action="store_true", help="Use torch.compile for faster training"
     )
     parser.add_argument(
         "--causal", action="store_true", help="Use causal attention for streaming"
+    )
+    parser.add_argument(
+        "--download", action="store_true", help="Download dataset if needed"
     )
 
     # Logging
@@ -464,6 +491,7 @@ def main():
         dtype=args.dtype,
         compile=args.compile,
         causal=args.causal,
+        download=args.download,
         log_interval=args.log_interval,
         use_wandb=not args.no_wandb,
         wandb_project=args.wandb_project,
