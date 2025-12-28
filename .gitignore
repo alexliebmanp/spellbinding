@@ -2,6 +2,7 @@ __pycache__/*
 
 data/*
 audio_files/*
+models/*
 
 .DS_Store
 *.pyc
