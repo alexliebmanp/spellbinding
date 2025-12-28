@@ -28,6 +28,7 @@ Pipeline:
 import torch
 import torch.nn as nn
 import torchaudio
+import torch.nn.functional as F
 
 
 class AudioFrontend(nn.Module):
@@ -35,10 +36,11 @@ class AudioFrontend(nn.Module):
     Audio frontend that converts raw waveforms to subsampled features.
 
     Architecture:
-        MelSpectrogram → Log → Conv2D (stride 2) → Conv2D (stride 2) → Linear
+        MelSpectrogram → Log → Conv2D (stride 2) × N → Linear
 
-    The two Conv2D layers with stride 2 give 4x downsampling in time.
-    This reduces a 400-frame spectrogram to ~100 frames.
+    Each Conv2D layer with stride 2 gives 2x downsampling in time.
+    Default 2 layers = 4x downsample (400 frames → ~100 frames).
+    Use 3 layers for 8x downsample.
 
     Args:
         d_model: Output dimension (default: 256)
@@ -48,6 +50,8 @@ class AudioFrontend(nn.Module):
         hop_length: Hop between FFT windows (default: 160, = 10ms at 16kHz)
         causal: Whether the audio frontend is causal (default: False)
         conv_channels: Channels in subsampling convs (default: d_model)
+        num_conv_layers: Number of conv layers, determines downsample factor (default: 2)
+                         2 layers = 4x, 3 layers = 8x
     """
 
     def __init__(
@@ -60,6 +64,7 @@ class AudioFrontend(nn.Module):
         conv_channels: int = None,  # Defaults to d_model if not specified
         causal: bool = False,
         dropout: float = 0.1,
+        num_conv_layers: int = 2,  # 2 layers = 4x downsample, 3 layers = 8x
     ):
         super().__init__()
 
@@ -74,6 +79,14 @@ class AudioFrontend(nn.Module):
         self.conv_channels = conv_channels
         self.causal = causal
 
+        kernel_size = 3
+        self.kernel_size = kernel_size
+
+        stride = 2
+        self.stride = stride
+
+        self.num_conv_layers = num_conv_layers
+
         # The audio default sample rate is 16 kHz
         # We want to turn it into a spectrogram with n_mels number of frequency bins
 
@@ -81,41 +94,54 @@ class AudioFrontend(nn.Module):
             sample_rate=sample_rate, n_fft=n_fft, hop_length=hop_length, n_mels=n_mels
         )
 
-        # Padding = 1 so that you go from N inputs to N/2 inputs.
-
-        # Conv2d subsampling layer 1
+        # Conv2d subsampling layers
         #
         #   nn.Conv2d(in_channels, out_channels, kernel_size, stride, padding)
         #   nn.Conv2d(1,           256,          3,           2,      1)
         #             │            │             │            │       │
         #             │            │             │            │       └── Pad input by 1 on each side
-        #             │            │             │            │           (keeps output = input/stride)
+        #             │            │             │            │           (keeps output ~input/stride)
+        #             │            │             │            │           For causal: padding=0, we pad manually
         #             │            │             │            │
         #             │            │             │            └── Move kernel by 2 each step
         #             │            │             │                (downsamples by 2x)
         #             │            │             │
         #             │            │             └── 3×3 kernel (looks at 3×3 patch)
         #             │            │
-        #             │            └── Output: 256 feature channels
+        #             │            └── Output: conv_channels feature channels
         #             │
-        #             └── Input: 1 channel (mel spectrogram = grayscale)
+        #             └── Input: 1 channel for first layer (mel spec = grayscale)
+        #                        conv_channels for subsequent layers
         #
-        #   Input:  (batch, 1,   80,  401)  →  (batch, 256, 40, 200)
-        #   Output shrinks by 2x:  80→40, 401→200
+        #   Each layer: (batch, C_in, F, T) → (batch, C_out, F//2, T//2)
+        #   Total downsample = stride ** num_conv_layers (e.g., 2^2=4x or 2^3=8x)
         #
         #   Why padding=1? Formula: out = floor((in + 2*pad - kernel) / stride) + 1
         #                           40  =       (80 + 2     - 3     ) / 2       + 1  ✓
-        self.conv1 = nn.Conv2d(1, conv_channels, kernel_size=3, stride=2, padding=1)
+        #
+        conv_padding = 0 if causal else (kernel_size - 1) // 2
+        self.convs = nn.ModuleList()
+        for i in range(num_conv_layers):
+            in_ch = (
+                1 if i == 0 else conv_channels
+            )  # First channel is 1 in_channel, rest is conv_channels in
+            self.convs.append(
+                nn.Conv2d(
+                    in_ch,
+                    conv_channels,
+                    kernel_size=kernel_size,
+                    stride=stride,
+                    padding=conv_padding,
+                )
+            )
 
-        self.activation = (
-            nn.SiLU()
-        )  # Just using 1 activation without parameters for both conv activations. If you add parameters to this activation, you need 2.
+        # Just using 1 activation for all conv layers (no learnable params to share)
+        self.activation = nn.SiLU()
 
-        self.conv2 = nn.Conv2d(
-            conv_channels, conv_channels, kernel_size=3, stride=2, padding=1
-        )
-
-        self.proj = nn.Linear(conv_channels * (n_mels // 4), d_model)
+        # Linear projection: flattened conv output → d_model
+        # After num_conv_layers stride-2 convs: freq_dim = n_mels // (stride ** num_conv_layers)
+        freq_downsample = stride**num_conv_layers
+        self.proj = nn.Linear(conv_channels * (n_mels // freq_downsample), d_model)
 
         self.dropout = nn.Dropout(dropout)
 
@@ -166,15 +192,17 @@ class AudioFrontend(nn.Module):
         # Create dimension for channel (d_model)
         x = x.unsqueeze(1)  # (B, 1, Frequency, Time)
 
-        # VGGNet insight (2014): Two 3×3 convs are better than one 7×7 conv. Thus we do 2 passes of Conv2d.
+        # VGGNet insight (2014): Two 3×3 convs are better than one 7×7 conv.
+        # Apply each conv layer with activation
+        for conv in self.convs:
+            if self.causal:
+                # Causal padding: left-only in time, symmetric in freq
+                # F.pad format for 4D: (left_time, right_time, top_freq, bottom_freq)
+                x = F.pad(x, (self.kernel_size - 1, 0, 1, 1))
+            x = conv(x)
+            x = self.activation(x)
 
-        x = self.conv1(x)  # (B, 256, F//2, T//2)
-        x = self.activation(x)
-
-        # Conv2d(256, 256, kernel=3) ≈ Linear(2304, 256) applied at every (x, y) position
-        x = self.conv2(x)  # (B, 256, F//4, T//4)
-        x = self.activation(x)
-
+        # Assuming I used 2 conv layers, the compression ratio is 4
         # Now we have (B, C, F//4, T//4). However, we want (B, T//4, d_model). Thus we need a linear layer to concat those two different domains into a single embedding.
         batch, channels, freq, time = x.shape
         x = x.permute(0, 3, 1, 2)  # (B, T//4, C, F//4)
@@ -228,14 +256,14 @@ class AudioFrontend(nn.Module):
             Output sequence length after frontend processing
         """
         # Mel spectrogram length
-        mel_length = input_length // self.mel_spec.hop_length + 1
+        length = input_length // self.mel_spec.hop_length + 1
 
-        # After 2 stride-2 convolutions
-        # Each conv with stride=2, kernel=3, padding=1: output = (input + 1) // 2
-        conv1_length = (mel_length + 1) // 2
-        conv2_length = (conv1_length + 1) // 2
+        # After each conv: out = floor((in + 2*pad - kernel) / stride) + 1
+        # With pad=(k-1)//2, simplifies to: (length - 1) // stride + 1
+        for _ in range(self.num_conv_layers):
+            length = (length - 1) // self.stride + 1
 
-        return conv2_length
+        return length
 
 
 if __name__ == "__main__":
@@ -281,14 +309,19 @@ if __name__ == "__main__":
     # Test 3: Downsampling ratio
     print("\n3. Checking downsampling ratio...")
     # 4 seconds at 16kHz with 10ms hop = 400 frames
-    # After 4x downsampling ≈ 100 frames
+    # After 4x downsampling (2 layers) ≈ 100 frames
     mel_frames = num_samples // 160 + 1  # ~401 frames
     downsample_ratio = mel_frames / actual_length
+    expected_ratio = 2**frontend.num_conv_layers
     print(f"   Mel spectrogram frames: ~{mel_frames}")
     print(f"   After frontend: {actual_length}")
-    print(f"   Downsampling ratio: ~{downsample_ratio:.1f}x")
-    assert 3 < downsample_ratio < 5, "Downsampling should be ~4x"
-    print("   ✓ Downsampling ratio is approximately 4x")
+    print(
+        f"   Downsampling ratio: ~{downsample_ratio:.1f}x (expected ~{expected_ratio}x)"
+    )
+    assert (
+        expected_ratio - 1 < downsample_ratio < expected_ratio + 1
+    ), f"Downsampling should be ~{expected_ratio}x"
+    print(f"   ✓ Downsampling ratio is approximately {expected_ratio}x")
 
     # Test 4: Gradients flow
     print("\n4. Testing gradients...")
