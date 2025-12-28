@@ -1,0 +1,21 @@
+# Python
+.venv/
+__pycache__/
+*.pyc
+
+# Git
+.git/
+
+# System
+.DS_Store
+
+# IDE/Tools
+.claude/
+
+# Project-specific (not needed for training)
+literature/
+scripts/
+interface/
+
+# Secrets (use envs: in YAML instead)
+.env

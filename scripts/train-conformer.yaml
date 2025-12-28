@@ -1,0 +1,64 @@
+# SkyPilot Conformer Training on Vast.ai
+# Usage: sky launch scripts/train-conformer.yaml --env-file .env
+
+name: train-conformer
+
+resources:
+  cloud: vast
+  accelerators: RTX5090:1
+  image_id: vastai/pytorch:cuda-12.9.1-auto
+
+# Working directory (optional) containing the project codebase.
+# Its contents are synced to ~/sky_workdir/ on the cluster.
+workdir: .
+
+# Environment variables - null means "read from local shell environment"
+# Make sure to `source .env` before running `sky launch`
+envs:
+  WANDB_API_KEY: null
+
+setup: |
+  # Install uv if not present
+  command -v uv || curl -LsSf https://astral.sh/uv/install.sh | sh
+  source $HOME/.local/bin/env 2>/dev/null || true
+  export PATH="$HOME/.local/bin:$PATH"
+
+  # Sync with CUDA 12.9 index (for RTX 5090 / Blackwell)
+  uv sync --index-url https://download.pytorch.org/whl/cu129 --extra-index-url https://pypi.org/simple/ --index-strategy unsafe-best-match
+
+  # Download SpeechCommands dataset (~2GB) if not already present
+  if [ -d "./data/SpeechCommands/speech_commands_v0.02" ]; then
+    echo "SpeechCommands dataset already exists, skipping download."
+  else
+    echo "Downloading SpeechCommands dataset..."
+    mkdir -p ./data
+    source .venv/bin/activate
+    python -c "import torchaudio; print('Downloading SpeechCommands v0.02...'); torchaudio.datasets.SPEECHCOMMANDS('./data', download=True, subset='training'); torchaudio.datasets.SPEECHCOMMANDS('./data', download=True, subset='validation'); torchaudio.datasets.SPEECHCOMMANDS('./data', download=True, subset='testing'); print('Download complete!')"
+  fi
+
+run: |
+  source .venv/bin/activate
+
+  echo "=== GPU Info ==="
+  nvidia-smi
+
+  echo ""
+  echo "=== PyTorch CUDA Check ==="
+  python -c "import torch; print(f'CUDA available: {torch.cuda.is_available()}'); print(f'Device: {torch.cuda.get_device_name(0) if torch.cuda.is_available() else \"N/A\"}')"
+
+  echo ""
+  echo "=== Starting Training ==="
+  python -m train.train \
+    --data-dir ./data \
+    --save-dir ./checkpoints \
+    --d-model 256 \
+    --num-layers 4 \
+    --num-heads 4 \
+    --batch-size 50 \
+    --epochs 20 \
+    --lr 1e-4 \
+    --log-interval 50 \
+    --dtype bf16 \
+    --compile \
+    --wandb-project audio-alex \
+    --wandb-run-name "conformer-speechcmd-bf16-compile"
