@@ -197,7 +197,7 @@ def train(
     log_interval: int = 25,
     # Find your wandb API key at: https://wandb.ai/authorize
     use_wandb: bool = True,
-    wandb_project: str = "audio-alex",
+    wandb_project: str = "spellbinding",
     wandb_run_name: Optional[str] = None,
 ):
     """
@@ -227,6 +227,7 @@ def train(
     if use_wandb and WANDB_AVAILABLE:
         os.environ["WANDB_HEARTBEAT_SECONDS"] = "60"
         wandb.init(
+            entity="spellbinding",
             project=wandb_project,
             name=wandb_run_name,
             config={
