@@ -12,12 +12,12 @@ Usage:
 """
 
 from .model import ConformerEncoder, ConformerForClassification
-from .frontend import AudioFrontend
-from .layers import (
+from .block import ConformerBlock
+from ..layers import (
+    AudioFrontend,
     FeedForwardModule,
     ConvolutionModule,
     MultiHeadSelfAttention,
-    ConformerBlock,
 )
 
 __all__ = [

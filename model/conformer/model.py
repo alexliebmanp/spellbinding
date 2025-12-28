@@ -18,13 +18,8 @@ import torch
 import torch.nn as nn
 from typing import Optional
 
-# Support both direct execution and module import
-try:
-    from .frontend import AudioFrontend
-    from .layers import ConformerBlock
-except ImportError:
-    from frontend import AudioFrontend
-    from layers import ConformerBlock
+from ..layers.frontend import AudioFrontend
+from .block import ConformerBlock
 
 
 class ConformerEncoder(nn.Module):

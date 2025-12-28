@@ -14,8 +14,8 @@ __pycache__/
 
 # Project-specific (not needed for training)
 literature/
-alex/
 scripts/
+interface/
 
 # Secrets (use envs: in YAML instead)
 .env

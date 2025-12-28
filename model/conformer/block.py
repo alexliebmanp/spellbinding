@@ -22,15 +22,9 @@ import torch
 import torch.nn as nn
 from typing import Optional, Tuple
 
-# Support both direct execution and module import
-try:
-    from .feedforward import FeedForwardModule
-    from .convolution import ConvolutionModule
-    from .attention import MultiHeadSelfAttention
-except ImportError:
-    from feedforward import FeedForwardModule
-    from convolution import ConvolutionModule
-    from attention import MultiHeadSelfAttention
+from ..layers.feedforward import FeedForwardModule
+from ..layers.convolution import ConvolutionModule
+from ..layers.attention import MultiHeadSelfAttention
 
 
 class ConformerBlock(nn.Module):
