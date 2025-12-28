@@ -2,5 +2,6 @@ __pycache__/*
 
 data/*
 models/*
+audio_files/*
 
 .DS_Store
