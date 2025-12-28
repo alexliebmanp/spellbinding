@@ -46,7 +46,8 @@ class AudioFrontend(nn.Module):
         sample_rate: Audio sample rate in Hz (default: 16000)
         n_fft: FFT window size (default: 400, = 25ms at 16kHz)
         hop_length: Hop between FFT windows (default: 160, = 10ms at 16kHz)
-        conv_channels: Channels in subsampling convs (default: 256)
+        causal: Whether the audio frontend is causal (default: False)
+        conv_channels: Channels in subsampling convs (default: d_model)
     """
 
     def __init__(
@@ -57,6 +58,7 @@ class AudioFrontend(nn.Module):
         n_fft: int = 400,
         hop_length: int = 160,
         conv_channels: int = None,  # Defaults to d_model if not specified
+        causal: bool = False,
         dropout: float = 0.1,
     ):
         super().__init__()
@@ -70,6 +72,7 @@ class AudioFrontend(nn.Module):
         self.n_fft = n_fft
         self.hop_length = hop_length
         self.conv_channels = conv_channels
+        self.causal = causal
 
         # The audio default sample rate is 16 kHz
         # We want to turn it into a spectrogram with n_mels number of frequency bins
@@ -104,7 +107,9 @@ class AudioFrontend(nn.Module):
         #                           40  =       (80 + 2     - 3     ) / 2       + 1  ✓
         self.conv1 = nn.Conv2d(1, conv_channels, kernel_size=3, stride=2, padding=1)
 
-        self.activation = nn.SiLU()  # Just using 1 activation without parameters for both conv activations. If you add parameters to this activation, you need 2.
+        self.activation = (
+            nn.SiLU()
+        )  # Just using 1 activation without parameters for both conv activations. If you add parameters to this activation, you need 2.
 
         self.conv2 = nn.Conv2d(
             conv_channels, conv_channels, kernel_size=3, stride=2, padding=1
@@ -114,8 +119,6 @@ class AudioFrontend(nn.Module):
 
         self.dropout = nn.Dropout(dropout)
 
-        # TODO: Initialize layers
-        #
         # HINTS:
         #
         # 1. Mel spectrogram transform (use torchaudio)
@@ -258,9 +261,9 @@ if __name__ == "__main__":
     print(f"   Output features shape: {output.shape}")
     assert output.ndim == 3, "Output should be 3D (batch, time, d_model)"
     assert output.shape[0] == batch_size, "Batch size mismatch"
-    assert output.shape[2] == d_model, (
-        f"d_model mismatch: {output.shape[2]} vs {d_model}"
-    )
+    assert (
+        output.shape[2] == d_model
+    ), f"d_model mismatch: {output.shape[2]} vs {d_model}"
     print("   ✓ Shape test passed")
 
     # Test 2: Output length calculation
@@ -270,9 +273,9 @@ if __name__ == "__main__":
     print(f"   Expected time steps: {expected_length}")
     print(f"   Actual time steps: {actual_length}")
     # Allow small difference due to edge effects
-    assert abs(expected_length - actual_length) <= 2, (
-        "Length calculation off by too much"
-    )
+    assert (
+        abs(expected_length - actual_length) <= 2
+    ), "Length calculation off by too much"
     print("   ✓ Length calculation test passed")
 
     # Test 3: Downsampling ratio
