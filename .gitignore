@@ -1,6 +1,7 @@
 __pycache__/*
 
 data/*
+audio_files/*
 
 .DS_Store
 *.pyc

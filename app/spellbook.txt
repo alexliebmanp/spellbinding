@@ -1,0 +1,31 @@
+# Hogwarts Legacy Spellbook
+# Format: 'spellname': 'key1', 'key2'
+
+# Control
+'levioso': 'f1', '1'
+'glacius': 'f3', '1'
+'transformation': 'f4', '1'
+'arresto momentum': 'f2', '1'
+
+# Damage
+'incendio': 'f1', '3'
+'bombarda': 'f3', '4'
+'expelliarmus': 'f1', '4'
+'confringo': 'f2', '3'
+'diffindo': 'f2`', '4'
+
+# Force
+'accio': 'f1', '2'
+'depulso': 'f2', '2'
+'descendo': 'f3', '2'
+'flipendo': 'f3', '3'
+
+# Utility
+'lumos': 'f4', '2'
+'reparo': 'f4', '3'
+'wingardium leviosa': 'f4', '3'
+
+# Transfiguration
+# 'evanesco': '', ''
+# 'alter': '', ''
+# 'conjure': '', ''
